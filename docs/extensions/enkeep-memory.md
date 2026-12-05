@@ -101,14 +101,13 @@ machines and sources the history could not list in full, or says the hub has non
 
 The History Lane is the planned unattended channel for digesting older KB chats (for example
 imported message histories from chat sources) in low-peak windows, with its own queue,
-watermarks, sub-rate limits and historical-era lifecycle. The landed foundation is **H0**
-(the `history_lane` configuration block), **H1** (a byte-offset Done index and the
-`history/` sidecar storage primitives) and **H2** (the discovery, day-fingerprint location
-and typed de-duplication queue layer). The model-calling executor, the scheduled night
-trigger/window yielding and the era lifecycle settlement arrive in later changes (H3/H4);
-nothing in the tick schedule invokes the lane yet, so the block stays inert in production:
-`enabled` defaults to `false`, and with it off the `kb.changed` path performs no
-`history/` disk write and existing behaviour is unchanged.
+watermarks, sub-rate limits and historical-era lifecycle. The landed foundation is **H0** (the `history_lane` configuration block), **H1** (a byte-offset Done index and the
+`history/` sidecar storage primitives), **H2** (the discovery, day-fingerprint location and typed de-duplication queue
+layer) and **H4** (the epoch lifecycle and settlement decoupling described below). The model-calling executor
+(`RunHistory`, which stamps `Evidence.Era` while ingesting queued days), the scheduled night trigger and window
+yielding still arrive in H3; nothing in the tick schedule invokes the lane yet, so the block stays inert in
+production: `enabled` defaults to `false`, and with it off the `kb.changed` path performs no `history/` disk write and
+existing behaviour is unchanged.
 
 The H2 discovery layer (`internal/history`, entry point `RunDiscover`) runs a zero-model
 reconciliation round: durable `kb.changed` chats message hints are appended to
@@ -154,6 +153,79 @@ skips older days.
 new/appended/bootstrap/superseded/enqueued days, bytes read, truncation, repaired dayfp
 logs and pending queue depth), which is what the `shadow=true` observation run reconciles
 against the KB day files.
+
+## Historical epoch lifecycle (H4)
+
+H4 decouples historical evidence from the real-time settlement and exit paths. It is a
+pure lifecycle contract: the H3 executor will stamp each ingested evidence row with
+`era: "history"` when its day is strictly before `history_horizon` (and `era: "current"`
+otherwise); evidence written before H4 has no `era` field and is treated as current, so
+every existing `state.json` stays compatible with no migration.
+
+The canonical predicates live in `internal/entry` and are shared by `curate`, `export`,
+`portrait`, `people` and `store`:
+
+- `Evidence.Era` (`"history"` / `"current"`, `omitempty`; empty means current) and
+  `EvidenceEraWeight`: historical rows count `0.5`, current/legacy rows count `1.0`.
+- `entry.HistoryOnly(e)`: true when the entry has evidence, **all** of it is
+  `era=history`, and the entry has no user wake signal — not pinned, not `SelfReport` /
+  `FromOnboarding`, not a user-confirmed Seed, and no manual user `right` verdict.
+- `entry.IsEraClosed(e)`: `HistoryOnly(e)`, or an entry carrying the `era_closed` flag
+  without any real-time evidence, pin or user `right` confirmation. Any such wake signal
+  makes the predicate false and settlement removes the flag automatically.
+- `entry.FlagEraClosed = "era_closed"` is maintained by both settlement paths (hot and
+  streaming): a history-only entry is sealed with the flag even when its status is already
+  Candidate; a woken entry loses the flag and rejoins normal promotion.
+
+Settlement (`curate.Settle`) applies these rules under every clock and shortcut:
+
+- **Cap and zero questions.** Every `HistoryOnly` entry — Clock A guardrails, Clock B
+  declarations, Clock C ephemeral items, `oneShot`, `SelfFact`, `PersonFact` and `durable`
+  actions alike — settles to `Candidate` with an `era_closed` reason and `ask=false`. It
+  never receives `asked_dormant`, so the weekly report never asks whether an old fact still
+  holds; the weekly ask list also filters `IsEraClosed` entries defensively.
+- **Mixed evidence.** An entry with both real-time and historical evidence follows the
+  original promotion rules; historical occurrences contribute `currentFor + 0.5*historyFor`
+  to the `StableK` comparison, and the `stableMinDays=2` gate counts only days with at least
+  one full-weight (real-time) occurrence. Counter-example windows and `Resettle` use the same
+  tally path.
+- **Active days.** `noteActiveDays` (hot and streaming cold scans) merges only real-time
+  appearance days into `State.ActiveDays`; days contributed solely by `era=history` evidence
+  are skipped, so `ActiveDays`/`quietDays` measure only the user's live active days.
+- **Commitments and proposals.** `CommitmentsDue` ignores `IsEraClosed` commitments, so old
+  promises never enter due/overdue lists or the `possibly_overdue` flags; the weekly
+  `pin_fact` proposal path skips sealed world entries.
+- **Six-face admission** (`curate.HistoryEntryAdmitted`, for the H3 executor): pure-history
+  evidence must not create `interaction` (①) or `tools` (②) entries; `judgement`/`workflow`
+  (③④) may only become capped candidates or 0.5-weight corroboration; `world` (⑤) facts get
+  a time anchor (`ValidFrom` / earliest evidence day, e.g. `as of YYYY-MM`) and never enter
+  standing; `people` (⑤′) cards remain the main historical value on the private dual channel
+  with per-line and card-level `historical` markers; `persona` (⑥) history is retained in
+  the built portrait with a `historical` marker for a past-experience timeline but is
+  excluded from `Portrait.ExportView`, `StandingCoreClaims`/`StandingGuardrails` and the
+  deterministic bio, so old roles or addresses cannot overwrite current identity fields.
+- **Exits and Band 0.** `export.Usable` — the shared gate for every compiled exit A–E and the
+  resident memory slots — rejects `IsEraClosed` entries, and `entry.Band0ExclusionReason`
+  returns `era_closed` for the Band 0 hot slots. The standing compile difference for
+  `era_closed` is therefore zero; on-demand entity dossiers and person cards still show the
+  past material.
+- **Focus Roster.** `entry.Contact` gains an optional `history_ties` subset. `people.ObserveEra`
+  attributes historical dealings there (the total `ties`/`score` keep the full relationship
+  value for cards and the intersection list). Focus ranking uses an era-weighted deal score
+  (history ties × 0.5) and a primary recency tier (recent live / stale live / pure
+  historical), so contacts with large imported message volumes cannot displace the 25 recent
+  active Focus contacts; `FocusRoster` and `RefreshFocusTiers` share one comparator.
+- **Cold tier.** `store.ColdHotReason` sends an untouched `IsEraClosed` entry straight to the
+  cold tier (reason `era_closed` in `SelectCold`/`SelectColdStreaming`) even with durable
+  signals or a recent `Last`; pinned, edited, verdict-marked or otherwise user-owned entries
+  keep the existing hot precedence.
+
+The H4 regression suite (`internal/entry/era_test.go` and `era_h4_test.go` in `curate`,
+`export`, `portrait`, `people`, `store`) uses synthetic English fixtures and asserts all
+eight §7 acceptance metrics: zero Stable among all-history settlements, wake-and-promote,
+the 0.5 weight, ActiveDays isolation, zero historical commitment due/overdue, zero
+era_closed lines in compiled exits, portrait/people protection and markers with Top-25
+recency ordering, and direct cold placement with user-touch exceptions.
 
 The settings form exposes one nested `history_lane` object (also accepted as the raw
 `history_lane` JSON configuration):
