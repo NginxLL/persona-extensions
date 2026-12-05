@@ -15,6 +15,7 @@
 package people
 
 import (
+	"math"
 	"regexp"
 	"slices"
 	"sort"
@@ -69,11 +70,20 @@ type Unit struct {
 }
 
 // Observe counts one day's dealings into the list. Call it once per day (the caller keeps a cursor): counts are
-// days, so a day counted twice would count double.
+// days, so a day counted twice would count double. The live daily path is current-era.
 func Observe(list map[string]*entry.Contact, day string, us []Unit, owner []string) {
+	ObserveEra(list, day, entry.EraCurrent, us, owner)
+}
+
+// ObserveEra is Observe with the evidence epoch of the day's units (PR-H4, design §5.7).
+// era=entry.EraHistory attributes the day's tie counts to Contact.HistoryTies in addition to
+// the total Ties: person cards and the intersection list keep the full relationship value,
+// while Focus Roster ranking discounts the imported old corpus. The H3 History Lane executor
+// passes the queued (chat, day) era; the real-time daily/speaker path keeps calling Observe.
+func ObserveEra(list map[string]*entry.Contact, day, era string, us []Unit, owner []string) {
 	for _, u := range us {
 		for who, tie := range dealings(u, owner) {
-			add(list, who, u.Names[speaker.PersonID(who)], u.Source, tie, day)
+			addEra(list, who, u.Names[speaker.PersonID(who)], u.Source, tie, day, era)
 		}
 	}
 }
@@ -176,7 +186,7 @@ func CanonicalName(name string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func add(list map[string]*entry.Contact, who, name, source, tie, day string) {
+func addEra(list map[string]*entry.Contact, who, name, source, tie, day, era string) {
 	c := list[who]
 	if c == nil {
 		c = &entry.Contact{Person: who, Ties: map[string]int{}, First: day, Last: day}
@@ -192,6 +202,12 @@ func add(list map[string]*entry.Contact, who, name, source, tie, day string) {
 		c.Source = sourceOf(who, source)
 	}
 	c.Ties[tie]++
+	if era == entry.EraHistory {
+		if c.HistoryTies == nil {
+			c.HistoryTies = map[string]int{}
+		}
+		c.HistoryTies[tie]++
+	}
 	if day < c.First || c.First == "" {
 		c.First = day
 	}
@@ -389,33 +405,145 @@ func effectiveFocusLimit(limit int) int {
 	return limit
 }
 
+// FocusHistoryTieWeight discounts historical-epoch dealings in Focus Roster scoring
+// (PR-H4, design §5.7 "Focus Roster 排名按近期度加权"). It matches the 0.5 epoch weight
+// used for evidence For counts. The full tie counts stay in Contact.Ties/Score and feed the
+// person cards and the intersection list, where the historical relationship value is kept.
+const FocusHistoryTieWeight = 0.5
+
+// eraTieScores splits a contact's weighted tie score into current-era and historical-era
+// parts. HistoryTies is the subset of Ties attributed to era=history dealings (ObserveEra);
+// contacts without HistoryTies (all pre-H4 state and live-only contacts) are entirely
+// current, so legacy ranking is unchanged.
+func eraTieScores(c *entry.Contact) (live, history int) {
+	if c == nil {
+		return 0, 0
+	}
+	for t, v := range c.Ties {
+		live += weight[t] * v
+	}
+	for t, v := range c.HistoryTies {
+		history += weight[t] * v
+	}
+	live -= history // HistoryTies are counted inside Ties as well
+	if live < 0 {
+		live = 0
+	}
+	return live, history
+}
+
+// FocusDealScore is the era-weighted lifetime deal score behind Focus ranking: current
+// dealings count at full tie weight, purely historical dealings at FocusHistoryTieWeight.
+func FocusDealScore(c *entry.Contact) int {
+	live, history := eraTieScores(c)
+	return live + int(math.Round(float64(history)*FocusHistoryTieWeight))
+}
+
+// daysSinceDay returns the whole-day age of day relative to today (today minus day),
+// clamped at 0 for future dates; ok is false when either value is not YYYY-MM-DD.
+func daysSinceDay(day, today string) (int, bool) {
+	tNow, err1 := time.Parse("2006-01-02", today)
+	tDay, err2 := time.Parse("2006-01-02", day)
+	if err1 != nil || err2 != nil {
+		return 0, false
+	}
+	age := int(tNow.Sub(tDay) / (24 * time.Hour))
+	if age < 0 {
+		age = 0
+	}
+	return age, true
+}
+
+// FocusRecencyTier is the primary Focus Roster ordering key (PR-H4):
+//   - 0: current-era dealings with Last inside FocusRecencyDays (a recent live contact);
+//   - 1: current-era dealings but stale;
+//   - 2: every recorded dealing is historical-epoch (an imported old corpus contact).
+//
+// Tier-first ordering guarantees that contacts with a large historical message volume can
+// never fill the focus_people_limit=25 slots ahead of recent live contacts; within a tier
+// the era-weighted FocusScore and the existing recency boost decide.
+func FocusRecencyTier(c *entry.Contact, today string) int {
+	if c == nil {
+		return 3
+	}
+	live, history := eraTieScores(c)
+	// A legacy/hand-built contact may carry only a cached Score with no Ties map; that
+	// Score represents real-time dealings and must not be demoted to the pure-history tier.
+	// Tier 2 is reserved for contacts whose counted dealings are all historical (or that
+	// have no score at all).
+	if live <= 0 && (history > 0 || c.Score <= 0) {
+		return 2
+	}
+	age, ok := daysSinceDay(c.Last, today)
+	if !ok {
+		return 1
+	}
+	if age <= FocusRecencyDays {
+		return 0
+	}
+	return 1
+}
+
+// focusLess is the single ordering used by FocusRoster and RefreshFocusTiers so tier
+// selection and tier assignment can never diverge.
+func focusLess(xs []*entry.Contact, i, j int, today string) bool {
+	ci, cj := xs[i], xs[j]
+	if ti, tj := FocusRecencyTier(ci, today), FocusRecencyTier(cj, today); ti != tj {
+		return ti < tj
+	}
+	fi, fj := FocusScore(ci, today), FocusScore(cj, today)
+	if fi != fj {
+		return fi > fj
+	}
+	si, sj := FocusDealScore(ci), FocusDealScore(cj)
+	if si == 0 {
+		si = ci.Score
+	}
+	if sj == 0 {
+		sj = cj.Score
+	}
+	if si != sj {
+		return si > sj
+	}
+	ri, rj := Score(ci), Score(cj)
+	if ri == 0 {
+		ri = ci.Score
+	}
+	if rj == 0 {
+		rj = cj.Score
+	}
+	if ri != rj {
+		return ri > rj
+	}
+	if ci.Last != cj.Last {
+		return ci.Last > cj.Last
+	}
+	return ci.Person < cj.Person
+}
+
 // FocusScore computes the composite ranking score for Focus Roster selection:
-// base interaction score (DM*3 + Commitment*3 + Mail*2 + Meeting*2 + Group*1) plus a recency boost
-// for contacts active within FocusRecencyDays (60 days) of today.
+// the era-weighted base interaction score (DM*3 + Commitment*3 + Mail*2 + Meeting*2 + Group*1,
+// historical ties discounted) plus a recency boost for contacts active within
+// FocusRecencyDays (60 days) of today.
 func FocusScore(c *entry.Contact, today string) int {
 	if c == nil {
 		return 0
 	}
-	base := Score(c)
+	base := FocusDealScore(c)
 	if base == 0 && c.Score > 0 {
 		base = c.Score
 	}
 	if base <= 0 || today == "" || c.Last == "" {
 		return base
 	}
-	tNow, err1 := time.Parse("2006-01-02", today)
-	tLast, err2 := time.Parse("2006-01-02", c.Last)
-	if err1 != nil || err2 != nil {
+	age, ok := daysSinceDay(c.Last, today)
+	if !ok {
 		return base
 	}
-	ageDays := int(tNow.Sub(tLast) / (24 * time.Hour))
-	if ageDays < 0 {
-		ageDays = 0
-	}
 	switch {
-	case ageDays <= 30:
+	case age <= 30:
 		return base + max(2, base/2)
-	case ageDays <= FocusRecencyDays:
+	case age <= FocusRecencyDays:
 		return base + max(1, base/4)
 	default:
 		return base
@@ -461,26 +589,7 @@ func FocusRoster(list map[string]*entry.Contact, limit int, today string) []*ent
 	}
 
 	sortFocus := func(xs []*entry.Contact) {
-		sort.SliceStable(xs, func(i, j int) bool {
-			fi, fj := FocusScore(xs[i], today), FocusScore(xs[j], today)
-			if fi != fj {
-				return fi > fj
-			}
-			si, sj := Score(xs[i]), Score(xs[j])
-			if si == 0 {
-				si = xs[i].Score
-			}
-			if sj == 0 {
-				sj = xs[j].Score
-			}
-			if si != sj {
-				return si > sj
-			}
-			if xs[i].Last != xs[j].Last {
-				return xs[i].Last > xs[j].Last
-			}
-			return xs[i].Person < xs[j].Person
-		})
+		sort.SliceStable(xs, func(i, j int) bool { return focusLess(xs, i, j, today) })
 	}
 
 	sortFocus(autoEligible)
@@ -530,26 +639,7 @@ func RefreshFocusTiers(list map[string]*entry.Contact, limit int, today string) 
 		}
 	}
 
-	sort.SliceStable(autoEligible, func(i, j int) bool {
-		fi, fj := FocusScore(autoEligible[i], today), FocusScore(autoEligible[j], today)
-		if fi != fj {
-			return fi > fj
-		}
-		si, sj := Score(autoEligible[i]), Score(autoEligible[j])
-		if si == 0 {
-			si = autoEligible[i].Score
-		}
-		if sj == 0 {
-			sj = autoEligible[j].Score
-		}
-		if si != sj {
-			return si > sj
-		}
-		if autoEligible[i].Last != autoEligible[j].Last {
-			return autoEligible[i].Last > autoEligible[j].Last
-		}
-		return autoEligible[i].Person < autoEligible[j].Person
-	})
+	sort.SliceStable(autoEligible, func(i, j int) bool { return focusLess(autoEligible, i, j, today) })
 
 	focusSet := map[string]bool{}
 	for i := 0; i < len(autoEligible) && i < n; i++ {
@@ -572,16 +662,7 @@ func RefreshFocusTiers(list map[string]*entry.Contact, limit int, today string) 
 		}
 	}
 
-	sort.SliceStable(roster, func(i, j int) bool {
-		fi, fj := FocusScore(roster[i], today), FocusScore(roster[j], today)
-		if fi != fj {
-			return fi > fj
-		}
-		if roster[i].Last != roster[j].Last {
-			return roster[i].Last > roster[j].Last
-		}
-		return roster[i].Person < roster[j].Person
-	})
+	sort.SliceStable(roster, func(i, j int) bool { return focusLess(roster, i, j, today) })
 	return roster
 }
 

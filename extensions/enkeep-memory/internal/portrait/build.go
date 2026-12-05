@@ -262,6 +262,12 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 			if raw[a].claim.Status != raw[b].claim.Status {
 				return statusOrder(raw[a].claim.Status) < statusOrder(raw[b].claim.Status)
 			}
+			// PR-H4: within one status, current-era claims fill the per-dimension cap before
+			// epoch-sealed historical claims, so an old role/address cannot crowd out the
+			// current identity even if both carry the same claim status.
+			if raw[a].claim.Historical != raw[b].claim.Historical {
+				return !raw[a].claim.Historical
+			}
 			if raw[a].priority != raw[b].priority {
 				return raw[a].priority < raw[b].priority
 			}
@@ -647,6 +653,9 @@ func mergeDuplicateClaims(a, b PortraitClaim) PortraitClaim {
 		a.Confidence = ConfidenceHigh
 	}
 	a.GuardrailExempt = a.GuardrailExempt || b.GuardrailExempt
+	// PR-H4: merging a historical claim with a current-era duplicate wakes the merged
+	// claim; the marker survives only when every merged lineage is epoch-sealed.
+	a.Historical = a.Historical && b.Historical
 	if ref := firstNonEmpty(ClaimLedgerRef(a), ClaimLedgerRef(b)); ref != "" {
 		a.LedgerRef = ref
 	}
@@ -1233,6 +1242,7 @@ func claimFromEntry(st *store.State, e *entry.Entry, lang string) (PortraitClaim
 		UserEdit:        e.User,
 		UpdatedAt:       updated,
 		LedgerRef:       strings.TrimSpace(e.LedgerRef),
+		Historical:      entry.IsEraClosed(e),
 	}
 	enforceClaimInvariants(&cl, spec)
 	weight := max(e.Count, 1)*10 + len(e.Kinds)*5
@@ -1453,7 +1463,7 @@ func buildDeterministicBio(p *Portrait, zh bool) (string, []BioSentence) {
 		var picked []string
 		var pickedIDs []string
 		for _, cl := range sec.Claims {
-			if cl.Status != entry.PortraitStatusConfirmed || len(cl.Categories) > 0 {
+			if cl.Status != entry.PortraitStatusConfirmed || len(cl.Categories) > 0 || cl.Historical {
 				continue
 			}
 			txt := strings.TrimRight(cl.Shown(), "。.;；")

@@ -342,16 +342,19 @@ func (s *Store) FaultInClosure(rootIDs []string) error {
 }
 
 const (
-	coldReasonRetired uint8 = 1
-	coldReasonDormant uint8 = 2
-	coldReasonCandOld uint8 = 3
-	coldReasonCandLow uint8 = 4
+	coldReasonRetired   uint8 = 1
+	coldReasonDormant   uint8 = 2
+	coldReasonCandOld   uint8 = 3
+	coldReasonCandLow   uint8 = 4
+	coldReasonEraClosed uint8 = 5
 )
 
 func coldReasonCode(e *entry.Entry, cut string) uint8 {
 	switch {
 	case !e.Live():
 		return coldReasonRetired
+	case entry.IsEraClosed(e):
+		return coldReasonEraClosed
 	case e.Status == entry.Dormant:
 		return coldReasonDormant
 	case e.Last != "" && e.Last < cut:
@@ -365,6 +368,8 @@ func coldReasonLabel(code uint8) string {
 	switch code {
 	case coldReasonRetired:
 		return "retired"
+	case coldReasonEraClosed:
+		return "era_closed"
 	case coldReasonDormant:
 		return "dormant"
 	case coldReasonCandOld:

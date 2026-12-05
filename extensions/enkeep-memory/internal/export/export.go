@@ -163,8 +163,14 @@ func Stable(e *entry.Entry) bool { return stable(e) }
 func (c *compiler) usable(e *entry.Entry) bool { return Usable(c.st, e) }
 
 // Usable is the exits' shared gate for an entry of st (the overview card counts with it too).
+// PR-H4 (design §5.7): epoch-sealed era_closed entries are excluded from standing, Band0 and
+// every resident exit A–E compilation (the standing compile difference for era_closed is 0);
+// their past value remains readable through on-demand entity/person-card channels.
 func Usable(st *store.State, e *entry.Entry) bool {
 	if !e.Live() || !e.Resident(st.Switches) || !stable(e) {
+		return false
+	}
+	if entry.IsEraClosed(e) {
 		return false
 	}
 	if e.Origin == entry.Seed && !entry.On(st.Switches, entry.K21Seeds) { // the seeds' source switched off

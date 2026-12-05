@@ -360,6 +360,11 @@ func eligible(st *store.State, e *entry.Entry) bool {
 	if e == nil || !e.Live() || !export.Stable(e) {
 		return false
 	}
+	// PR-H4: epoch-sealed historical entries describe the past only and never feed the
+	// current profile summary (old role/address must not overwrite current fields).
+	if entry.IsEraClosed(e) {
+		return false
+	}
 	if entry.IsAssistantNote(e.Origin) || entry.IsEphemeral(e) {
 		return false
 	}

@@ -869,10 +869,21 @@ func ColdHotReason(e *entry.Entry, asOf string) string {
 		return "ledger"
 	case e.Seed != nil:
 		return "seed"
-	case e.GuardrailExempt || entry.IsGuardrailExempt(e):
-		return "guardrail"
 	case e.Origin != "" && e.Origin != entry.Behavior:
 		return "origin"
+	}
+	// PR-H4 (design §5.6/§5.7): an untouched epoch-sealed entry goes straight to the
+	// cold tier BEFORE the guardrail/high-signal precedence, so a pure-history guardrail
+	// (GuardrailExempt / ClockGuardrail, no pin/verdict/edit/ledger/seed/non-behaviour
+	// origin) cannot be pinned in the hot state.json. Every user-touch case above
+	// (deleted, pinned, any verdict, user edit/user-owned, ledger ref, seed, origin)
+	// already returned a hot reason.
+	if entry.IsEraClosed(e) {
+		return ""
+	}
+	switch {
+	case e.GuardrailExempt || entry.IsGuardrailExempt(e):
+		return "guardrail"
 	case !e.Live():
 		return ""
 	}
@@ -957,6 +968,8 @@ func SelectCold(st *State, asOf string, keep map[string]bool) ColdSelection {
 		switch {
 		case !e.Live():
 			sel.ByReason["retired"]++
+		case entry.IsEraClosed(e):
+			sel.ByReason["era_closed"]++
 		case e.Status == entry.Dormant:
 			sel.ByReason["dormant"]++
 		case e.Last != "" && e.Last < addDaysStr(asOf, -ColdCandidateHotDays):

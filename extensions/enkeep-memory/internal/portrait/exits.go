@@ -34,6 +34,13 @@ func (p *Portrait) ExportView() entry.PortraitExportView {
 			if cl.Status == entry.PortraitStatusRejected {
 				continue
 			}
+			// PR-H4 (design §5.7): epoch-sealed historical claims stay in the built Portrait
+			// for a past-experience timeline but never leave through the exits snapshot, so
+			// the standing portrait compiled for memsrc/memory.entries carries zero era_closed
+			// claims and old roles/addresses cannot overwrite current identity fields.
+			if cl.Historical {
+				continue
+			}
 			shown := cleanLine(cl.Shown())
 			if shown == "" {
 				continue
@@ -95,7 +102,7 @@ func (p *Portrait) StandingGuardrails() []PortraitClaim {
 	}
 	var out []PortraitClaim
 	for _, cl := range sec.Claims {
-		if cl.Status == entry.PortraitStatusConfirmed && cl.GuardrailExempt && len(cl.Categories) == 0 {
+		if cl.Status == entry.PortraitStatusConfirmed && cl.GuardrailExempt && len(cl.Categories) == 0 && !cl.Historical {
 			out = append(out, cl)
 		}
 	}
@@ -112,7 +119,7 @@ func (p *Portrait) StandingCoreClaims() []PortraitClaim {
 			continue
 		}
 		for _, cl := range sec.Claims {
-			if cl.Status == entry.PortraitStatusConfirmed && len(cl.Categories) == 0 {
+			if cl.Status == entry.PortraitStatusConfirmed && len(cl.Categories) == 0 && !cl.Historical {
 				out = append(out, cl)
 			}
 		}

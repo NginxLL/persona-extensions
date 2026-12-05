@@ -232,6 +232,11 @@ type PortraitClaim struct {
 	UpdatedAt       string          `json:"updated_at"`
 	// LedgerRef links this claim to its backing ledger rule ID (v0.6 P0-8; omitempty for 0.5.4 compatibility).
 	LedgerRef string `json:"ledger_ref,omitempty"`
+	// Historical marks a claim sourced solely from epoch-sealed (era=history) entries
+	// (PR-H4, design §5.7). Such claims stay in the built Portrait for a past-experience
+	// timeline context but are excluded from ExportView/Standing* and bio composition, so
+	// old roles/addresses never overwrite the user's current identity fields.
+	Historical bool `json:"historical,omitempty"`
 }
 
 // Shown returns the user's edited wording when set, otherwise Text.

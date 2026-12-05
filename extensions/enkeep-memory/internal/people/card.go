@@ -140,6 +140,9 @@ type Line struct {
 	Direction    string            `json:"direction,omitempty"` // they_owe | user_owes
 	DueSoon      bool              `json:"due_soon,omitempty"`
 	Overdue      bool              `json:"possibly_overdue,omitempty"`
+	// Historical marks a line folded from epoch-sealed (era=history) evidence (PR-H4,
+	// design §5.7): the past relationship fact stays on the card with a past-era label.
+	Historical bool `json:"historical,omitempty"`
 }
 
 // Card is one person's card (or one merged group's).
@@ -161,6 +164,11 @@ type Card struct {
 	Actions           int               `json:"actions"` // action entries about them (the evidence before folding)
 	Pending           int               `json:"pending"` // actions not folded yet
 	Hidden            int               `json:"hidden"`  // lines left out by a switch (K13 category off, K15 off)
+	// Historical marks a card whose every folded line comes from epoch-sealed historical
+	// evidence (a past contact from the imported corpus). The card remains fully readable
+	// on the private person channel with the past-era marker; mixed cards (old + recent
+	// dealings) carry per-line Historical marks but this card-level flag stays false.
+	Historical bool `json:"historical,omitempty"`
 }
 
 // Count is the number of lines in a part.
@@ -708,6 +716,14 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 			for k, v := range x.Ties {
 				ct.Ties[k] += v
 			}
+			// PR-H4: carry the historical-epoch tie subset into the card's merged contact
+			// view so the past-era breakdown stays visible beside the full relationship.
+			for k, v := range x.HistoryTies {
+				if ct.HistoryTies == nil {
+					ct.HistoryTies = map[string]int{}
+				}
+				ct.HistoryTies[k] += v
+			}
 			if x.First != "" && (ct.First == "" || x.First < ct.First) {
 				ct.First = x.First
 			}
@@ -787,6 +803,18 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 		l.Pending = !folded
 		c.Parts[l.Section] = append(c.Parts[l.Section], l)
 	}
+	// PR-H4: a pure historical card carries the past-era marker at card level too; mixed
+	// cards keep per-line markers and stay unflagged at card level.
+	lineTotal, lineHistorical := 0, 0
+	for _, secLines := range c.Parts {
+		for _, l := range secLines {
+			lineTotal++
+			if l.Historical {
+				lineHistorical++
+			}
+		}
+	}
+	c.Historical = lineTotal > 0 && lineHistorical == lineTotal
 	for _, sec := range Sections {
 		ls := c.Parts[sec]
 		sort.SliceStable(ls, func(i, j int) bool {
@@ -884,7 +912,8 @@ func FormatReportedQuote(q Quote) string {
 func lineOf(in Input, e *entry.Entry, persons []string, coldByID map[string]*entry.Entry) Line {
 	l := Line{ID: e.ID, Section: SectionOf(e), Part: e.Part, Dim: e.Type, Grain: string(e.Grain), Text: e.Shown(),
 		Evidence: max(e.Count, 1), Inferred: e.Inferred || e.Part == entry.PartInferred, UserEdited: e.User != nil,
-		Sensitive: strings.Join(e.Cats(), ","), First: e.First, Last: e.Last, ValidFrom: e.ValidFrom, ValidTo: e.ValidTo, Commitment: e.Commitment}
+		Sensitive: strings.Join(e.Cats(), ","), First: e.First, Last: e.Last, ValidFrom: e.ValidFrom, ValidTo: e.ValidTo, Commitment: e.Commitment,
+		Historical: entry.IsEraClosed(e)}
 	if l.Part == "" {
 		l.Part = entry.PartFact
 	}
@@ -1464,6 +1493,7 @@ func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
 		LocalOnly:       c.LocalOnly,
 		PortraitSummary: BuildPortraitSummary(c, lang),
 		Advice:          strings.TrimSpace(c.Advice),
+		Historical:      c.Historical,
 	}
 
 	addSubject := func(s string) {
