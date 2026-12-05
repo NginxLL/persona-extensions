@@ -75,11 +75,17 @@ type Contact struct {
 	Source string `json:"source,omitempty"` // lark, wechat, mail…
 	// Ties counts the kinds of dealings: dm (days with a direct chat), group (days both spoke in one group, or
 	// replied / @-mentioned each other), mail, meeting, commitment.
-	Ties   map[string]int `json:"ties"`
-	Score  int            `json:"score"`            // ordering: more dealings first
-	Manual string         `json:"manual,omitempty"` // added | removed: the user's choice, kept over the computed one
-	First  string         `json:"first"`
-	Last   string         `json:"last"`
+	Ties  map[string]int `json:"ties"`
+	Score int            `json:"score"` // ordering: more dealings first
+	// HistoryTies is the subset of Ties contributed by historical-epoch dealings
+	// (Evidence.Era == "history" from the History Lane import), counted by people.ObserveEra.
+	// It is omitted on contacts built before H4 (all their ties are real-time). The card and
+	// the intersection list keep the full Ties/Score relationship value; Focus Roster
+	// ranking discounts HistoryTies so a large old corpus cannot crowd out recent contacts.
+	HistoryTies map[string]int `json:"history_ties,omitempty"`
+	Manual      string         `json:"manual,omitempty"` // added | removed: the user's choice, kept over the computed one
+	First       string         `json:"first"`
+	Last        string         `json:"last"`
 	// v0.5 focus-roster tiering, alias binding, and local-only contact support (all optional for 0.4.3 compatibility).
 	PortraitTier string   `json:"portrait_tier,omitempty"` // focus | standard | normal | excluded
 	Aliases      []string `json:"aliases,omitempty"`

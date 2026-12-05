@@ -14,6 +14,9 @@ const (
 	Band0ExcludeGrantOrRelax       = "grant_or_relax"
 	Band0ExcludeAssistantNote      = "assistant_note"
 	Band0ExcludeNotCorrectionOrDur = "not_correction_or_durable"
+	// Band0ExcludeEraClosed keeps epoch-sealed historical entries out of the Band 0 hot
+	// slots even when they carry a durable/correction signal (PR-H4, design §5.7).
+	Band0ExcludeEraClosed = "era_closed"
 )
 
 // IsOneOffEntry reports whether e is explicitly marked or scoped as a one-off instruction
@@ -69,6 +72,9 @@ func IsDurableEntry(e *Entry) bool {
 func Band0ExclusionReason(e *Entry) string {
 	if e == nil || e.Deleted || !e.Live() {
 		return Band0ExcludeInactive
+	}
+	if IsEraClosed(e) {
+		return Band0ExcludeEraClosed
 	}
 	if IsOneOffEntry(e) {
 		return Band0ExcludeOneOff

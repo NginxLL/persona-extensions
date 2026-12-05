@@ -202,6 +202,10 @@ type Evidence struct {
 	Space          string           `json:"space,omitempty"`
 	SourceRev      string           `json:"source_rev,omitempty"`
 	MinutesVersion int              `json:"minutes_version,omitempty"`
+	// Era is the History Lane epoch label (PR-H4, design §5.7): EraHistory ("history") for
+	// evidence from imported old days, EraCurrent ("current") for real-time evidence. The
+	// empty value is legacy state.json data and is equivalent to EraCurrent; see era.go.
+	Era string `json:"era,omitempty"`
 }
 
 // HasQuote reports whether ev carries a quote either inline or externalized in quotes-v3.jsonl.

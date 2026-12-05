@@ -525,6 +525,10 @@ type PersonPortraitExport struct {
 	EvidenceIDs      []string       `json:"evidence_ids,omitempty"`
 	OriginSpace      string         `json:"origin_space,omitempty"`
 	UpdatedAt        string         `json:"updated_at,omitempty"`
+	// Historical marks a card whose contributing entries are all epoch-sealed
+	// (entry.IsEraClosed): the relationship value is retained on the private person channel
+	// with a past-era label, but it never enters standing exits (PR-H4, design §5.7).
+	Historical bool `json:"historical,omitempty"`
 }
 
 // ExitTrace disposition and exclusion reason constants (v0.5 §6.1).
