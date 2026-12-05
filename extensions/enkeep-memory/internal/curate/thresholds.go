@@ -36,7 +36,61 @@ func StableK(n int) int {
 }
 
 // occurrence is one (unit, day) an entry was seen in: what counts once (5.0 "one per entry, session and day").
-type occurrence struct{ ref, day string }
+// eraWeight is the epoch weight of that distinct occurrence (PR-H4): 1 for current-era/legacy evidence and 0.5 when
+// every backing evidence row for the (ref, day) is era=history. Hand-built occurrences in tests leave it zero,
+// which Settle treats as full current weight.
+type occurrence struct {
+	ref       string
+	day       string
+	eraWeight float64
+}
+
+// mergeOccurrence merges one evidence-derived occurrence into dst, keyed by (ref, day):
+// the same unit-day seen through several members or evidence rows counts once and keeps the
+// MAX epoch weight (a current-era row wakes an otherwise historical occurrence). Routing
+// evidence occurrences through this instead of slices.Contains on the whole struct prevents
+// the weighted field from splitting one (ref, day) into 0.5 and 1.0 duplicates. The
+// synthetic "trimmed" sighting fill in tally is NOT routed here (it intentionally preserves
+// e.Count sighting units).
+func mergeOccurrence(dst []occurrence, o occurrence) []occurrence {
+	for i := range dst {
+		if dst[i].ref == o.ref && dst[i].day == o.day {
+			if o.eraWeight > dst[i].eraWeight {
+				dst[i].eraWeight = o.eraWeight
+			}
+			return dst
+		}
+	}
+	return append(dst, o)
+}
+
+// eraSealedForSettle reports whether Settle must cap e at Candidate with era_closed:
+//   - the entry's own evidence is purely historical with no user wake signal
+//     (entry.HistoryOnly), or
+//   - e is a Class/Abstract with no own evidence but its counted For occurrences all come
+//     from historical members/evidence (len(t.For)>0 and no full-weight real-time day),
+//     and the class itself carries no user wake signal. A real-time member makes
+//     currentDays non-empty and wakes the lineage.
+func eraSealedForSettle(e *entry.Entry, t Tally) bool {
+	if e == nil {
+		return false
+	}
+	if entry.HistoryOnly(e) {
+		return true
+	}
+	if e.Grain != entry.Class && e.Grain != entry.Abstract {
+		return false
+	}
+	if e.Pinned || e.User != nil || entry.HasUserRightVerdict(e) ||
+		e.Origin == entry.SelfReport || e.Origin == entry.FromOnboarding {
+		return false
+	}
+	if len(t.For) == 0 {
+		return false
+	}
+	_, currentDays := eraWeightedFor(t)
+	return len(currentDays) == 0
+}
 
 // Tally is what an entry's counts rest on: the occurrences of its own evidence (or its members'), and those of the
 // actions that went against it.
@@ -92,6 +146,16 @@ type Decision struct {
 func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, ask bool) {
 	if e.Status == entry.Retired || !e.Live() && e.Status != "" {
 		return Decision{e.Status, "not live"}, false
+	}
+	// PR-H4 epoch seal (design §5.7): an entry whose own evidence is entirely historical
+	// (and which has no user wake signal), or a Class/Abstract whose member lineage is all
+	// historical, is capped at Candidate under every clock and every one-shot/self/person/
+	// durable shortcut, and is never asked the weekly "does this still hold" question.
+	// Settlement maintains entry.FlagEraClosed from the same predicate; a later real-time
+	// evidence row or a real-time member/user confirmation wakes it and the normal rules
+	// below apply again.
+	if eraSealedForSettle(e, t) {
+		return Decision{Status: entry.Candidate, Why: "era_closed: evidence or member lineage is all from the historical epoch"}, false
 	}
 	clock := entry.ClockOf(e)
 	recent := recentDays(s, today, recentActiveDays)
@@ -206,10 +270,36 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 		return Decision{entry.Stable, "the user said it holds from now on"}, false
 	}
 	n := len(t.For) + len(t.Against)
-	if len(t.For) >= StableK(n) && againstRecent == 0 && len(t.Days) >= stableMinDays {
+	weightedFor, currentDays := eraWeightedFor(t)
+	if weightedFor >= float64(StableK(n)) && againstRecent == 0 && len(currentDays) >= stableMinDays {
 		return Decision{entry.Stable, "consistent often enough"}, false
 	}
 	return Decision{entry.Candidate, "not yet enough"}, false
+}
+
+// eraWeightedFor applies the PR-H4 epoch discount to a tally's distinct For occurrences:
+// current-era (and legacy zero-weight) occurrences count 1.0, purely historical ones 0.5
+// (currentFor + 0.5*historyFor, design §5.7). It also returns the sorted distinct days that
+// carry at least one full-weight occurrence, so stableMinDays counts only real-time
+// appearance days and a pure historical corpus can never clear the two-day gate.
+func eraWeightedFor(t Tally) (weighted float64, currentDays []string) {
+	days := map[string]bool{}
+	for _, o := range t.For {
+		w := o.eraWeight
+		if w <= 0 {
+			w = 1 // hand-built tallies and trimmed sightings are legacy/current
+		}
+		weighted += w
+		if w >= 1 && o.day != "" {
+			days[o.day] = true
+		}
+	}
+	currentDays = make([]string, 0, len(days))
+	for d := range days {
+		currentDays = append(currentDays, d)
+	}
+	sort.Strings(currentDays)
+	return weighted, currentDays
 }
 
 func hasExplicitExpiring(e *entry.Entry) bool {

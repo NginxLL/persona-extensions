@@ -1828,6 +1828,11 @@ func (c *Curator) proposeWorldWithKnown(days []string, k *known, loadKnown func(
 		if n >= PinsPerWeek {
 			break
 		}
+		// PR-H4: epoch-sealed historical world facts stay on the entity's past timeline and
+		// must never become pin_fact proposal cards (design §5.7: no cards from era_closed).
+		if entry.IsEraClosed(e) {
+			continue
+		}
 		if e.Last < days[0] || e.Last > days[len(days)-1] || e.Commitment != nil {
 			continue
 		}
@@ -1891,11 +1896,17 @@ const (
 )
 
 // CommitmentsDue lists the live commitments not done: due within CommitmentWarnDays of today (the weekly report's
-// "coming up"), and past due (flagged possibly overdue). Both are ordered by due date.
+// "coming up"), and past due (flagged possibly overdue). Both are ordered by due date. PR-H4 (design §5.7):
+// epoch-sealed historical commitments (entry.IsEraClosed) are ignored entirely, so old promises from imported
+// chats never enter due/overdue lists or the weekly PossiblyOverdue reminders; a commitment later backed by
+// real-time evidence wakes its entry and is counted again.
 func CommitmentsDue(s *store.State, today string) (due, overdue []*entry.Entry) {
 	for _, e := range s.Entries {
 		cm := e.Commitment
 		if cm == nil || cm.Due == "" || cm.Done != "" || !e.Live() {
+			continue
+		}
+		if entry.IsEraClosed(e) {
 			continue
 		}
 		switch {
@@ -2148,6 +2159,11 @@ func (c *Curator) ResetAutoApplyBreaker(kind string) error {
 // Call with the store lock held.
 func (c *Curator) proposeLedgerAction(rp ledger.RuleProposal, e *entry.Entry) string {
 	if c == nil || c.St == nil || c.St.S == nil || rp.RuleID == "" {
+		return ""
+	}
+	// PR-H4 (P0-5): epoch-sealed entries must never spawn a Tier 2 confirmation proposal
+	// card, even if a ledger rule proposal references them.
+	if e != nil && entry.IsEraClosed(e) {
 		return ""
 	}
 	kind := rp.Kind

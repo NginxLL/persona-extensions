@@ -196,7 +196,9 @@ func (c *Curator) entriesReport(b *strings.Builder, run *store.Run) {
 			n[k] = map[entry.Status]int{}
 		}
 		n[k][e.Status]++
-		if slices.Contains(e.Flags, flagAskedDormant) && !e.IsSensitive() && e.Status != entry.Dormant {
+		// PR-H4: epoch-sealed entries never appear in the weekly "still holds?" ask list;
+		// Settle already returns ask=false for them and settlement clears asked_dormant.
+		if slices.Contains(e.Flags, flagAskedDormant) && !e.IsSensitive() && e.Status != entry.Dormant && !entry.IsEraClosed(e) {
 			asks = append(asks, e.Shown())
 		}
 	}

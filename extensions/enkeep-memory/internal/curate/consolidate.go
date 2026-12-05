@@ -968,8 +968,10 @@ func (c *Curator) dropTombstoned(a *entry.Entry, run *store.Run) {
 	run.Counts["consolidate_tombstoned"]++
 }
 
-// noteActiveDays adds every day an entry was seen on up to day to the user's active days (4.4): the thresholds count
-// these, not the calendar. The day itself is added by the daily pass only when the model read it (MarkActive, E4).
+// noteActiveDays adds every REAL-TIME day an entry was seen on up to day to the user's active days (4.4): the
+// thresholds count these, not the calendar. The day itself is added by the daily pass only when the model read it
+// (MarkActive, E4). PR-H4 (design §5.7): days contributed solely by era=history evidence are skipped, so historical
+// replay days never pollute s.ActiveDays or quietDays.
 func (c *Curator) noteActiveDays(day string) {
 	s := c.St.S
 	add := func(d string) {
@@ -983,13 +985,7 @@ func (c *Curator) noteActiveDays(day string) {
 		s.ActiveDays = slices.Insert(s.ActiveDays, i, d)
 	}
 	for _, e := range s.Entries {
-		if e.Grain == entry.Action && e.First <= day {
-			for _, o := range occurrences(e) {
-				if o.day <= day {
-					add(o.day)
-				}
-			}
-		}
+		noteActiveDaysFromEntry(s, e, day, add)
 	}
 }
 
@@ -1125,12 +1121,30 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 			if d.Status == entry.Stable && slices.Contains(e.Flags, flagImpactNone+basis(e)) && !userTouched(e) {
 				d = Decision{entry.Candidate, "no impact found by the weekly review"}
 			}
+			// PR-H4: the seal decision is the same predicate Settle's cap uses, including
+			// the all-history Class/Abstract member lineage. A sealed entry never asks the
+			// weekly question, even if a legacy flag combination reached an ask branch.
+			eraSealed := eraSealedForSettle(e, t)
+			if ask && eraSealed {
+				ask = false
+			}
 			var patch *entry.EventPatch
 			if ask {
 				e = c.mutateEntry(id)
 				e.Flags = appendFlag(e.Flags, flagAskedDormant)
 				run.Counts["ask_dormant"]++
 				patch = &entry.EventPatch{FlagsAdd: []string{flagAskedDormant}}
+			}
+			// PR-H4: maintain FlagEraClosed from the seal decision: history/lineage caps get
+			// the flag (persisted even when status stays Candidate); woken entries lose it.
+			if slices.Contains(e.Flags, entry.FlagEraClosed) != eraSealed {
+				e = c.mutateEntry(id)
+				if eraSealed {
+					run.Counts["era_closed_sealed"]++
+				} else {
+					run.Counts["era_closed_woken"]++
+				}
+				patch = reconcileEraFlag(e, patch, eraSealed)
 			}
 			if recounted && (d.Status != e.Status || ask) {
 				if patch == nil {
@@ -1143,7 +1157,11 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 				c.setStatusWithPatch(e, d.Status, d.Why, run.ID, patch)
 			} else if patch != nil {
 				patch.KeepUpdated = true
-				c.commitPatch(entry.EvStatus, e, "", "ask_dormant", run.ID, patch)
+				detail := "ask_dormant"
+				if !ask {
+					detail = "era_lifecycle"
+				}
+				c.commitPatch(entry.EvStatus, e, "", detail, run.ID, patch)
 			}
 		}
 	}

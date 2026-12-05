@@ -557,13 +557,7 @@ func (c *Curator) noteActiveDaysStreaming(day string) {
 		s.ActiveDays = slices.Insert(s.ActiveDays, i, d)
 	}
 	_ = s.StreamColdEntries(true, func(e *entry.Entry) error {
-		if e.Grain == entry.Action && e.First <= day {
-			for _, o := range occurrences(e) {
-				if o.day <= day {
-					add(o.day)
-				}
-			}
-		}
+		noteActiveDaysFromEntry(s, e, day, add)
 		return nil
 	})
 }
@@ -1154,9 +1148,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 	var t Tally
 	addOcc := func(occ []occurrence, kinds []string) {
 		for _, o := range occ {
-			if !slices.Contains(t.For, o) {
-				t.For = append(t.For, o)
-			}
+			t.For = mergeOccurrence(t.For, o)
 		}
 		for _, k := range kinds {
 			if !slices.Contains(t.Kinds, k) {
@@ -1199,21 +1191,17 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 	walkMembers(e.Members, 0)
 	if e.Grain == entry.Action && e.Count > len(t.For) {
 		for i := len(t.For); i < e.Count; i++ {
-			t.For = append(t.For, occurrence{"trimmed", e.First})
+			t.For = append(t.For, occurrence{ref: "trimmed", day: e.First})
 		}
 	}
 	for _, id := range e.Counters {
 		if m := s.Entries[id]; m != nil {
 			for _, o := range occurrences(m) {
-				if !slices.Contains(t.Against, o) {
-					t.Against = append(t.Against, o)
-				}
+				t.Against = mergeOccurrence(t.Against, o)
 			}
 		} else if lf := coldLeaves[id]; lf != nil {
 			for _, o := range lf.occ {
-				if !slices.Contains(t.Against, o) {
-					t.Against = append(t.Against, o)
-				}
+				t.Against = mergeOccurrence(t.Against, o)
 			}
 		}
 	}
@@ -1404,7 +1392,15 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 		if d.Status == entry.Stable && slices.Contains(e.Flags, flagImpactNone+basis(e)) && !userTouched(e) {
 			d = Decision{entry.Candidate, "no impact found by the weekly review"}
 		}
-		if !ask && d.Status == e.Status {
+		eraSealed := eraSealedForSettle(e, t)
+		if ask && eraSealed {
+			ask = false
+		}
+		// PR-H4: the seal decision includes the all-history Class/Abstract lineage; a
+		// flag-only transition (e.g. a freshly capped history entry already Candidate) must
+		// still be written, so it participates in the dirty check.
+		eraFlagChanged := slices.Contains(e.Flags, entry.FlagEraClosed) != eraSealed
+		if !ask && d.Status == e.Status && !eraFlagChanged {
 			return
 		}
 		if isCold {
@@ -1418,6 +1414,15 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			run.Counts["ask_dormant"]++
 			patch = &entry.EventPatch{FlagsAdd: []string{flagAskedDormant}}
 		}
+		if eraFlagChanged {
+			e = c.mutateEntry(id)
+			if eraSealed {
+				run.Counts["era_closed_sealed"]++
+			} else {
+				run.Counts["era_closed_woken"]++
+			}
+			patch = reconcileEraFlag(e, patch, eraSealed)
+		}
 		if recounted && (d.Status != e.Status || ask) {
 			if patch == nil {
 				patch = &entry.EventPatch{}
@@ -1429,7 +1434,11 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			c.setStatusWithPatch(e, d.Status, d.Why, run.ID, patch)
 		} else if patch != nil {
 			patch.KeepUpdated = true
-			c.commitPatch(entry.EvStatus, e, "", "ask_dormant", run.ID, patch)
+			detail := "ask_dormant"
+			if !ask {
+				detail = "era_lifecycle"
+			}
+			c.commitPatch(entry.EvStatus, e, "", detail, run.ID, patch)
 		}
 	}
 

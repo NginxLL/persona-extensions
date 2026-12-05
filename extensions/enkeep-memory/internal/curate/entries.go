@@ -484,14 +484,29 @@ func trimEvidence(ev []entry.Evidence) []entry.Evidence {
 	return slices.Clone(ev[len(ev)-maxEvidence:])
 }
 
-// occurrences are the distinct (unit, day) of an entry's own evidence.
+// occurrences are the distinct (unit, day) of an entry's own evidence. Each occurrence carries
+// the epoch weight of its backing rows (PR-H4): a (ref, day) with any current-era row is full
+// weight; one backed only by era=history rows is weighted 0.5.
 func occurrences(e *entry.Entry) []occurrence {
-	var out []occurrence
+	type occKey struct{ ref, day string }
+	weights := map[occKey]float64{}
+	order := make([]occKey, 0, len(e.Evidence))
 	for _, ev := range e.Evidence {
-		o := occurrence{ev.Ref, ev.Day}
-		if ev.Day != "" && !slices.Contains(out, o) {
-			out = append(out, o)
+		if ev.Day == "" {
+			continue
 		}
+		k := occKey{ref: ev.Ref, day: ev.Day}
+		w := entry.EvidenceEraWeight(ev)
+		if prev, ok := weights[k]; !ok {
+			weights[k] = w
+			order = append(order, k)
+		} else if w > prev {
+			weights[k] = w // a current-era row wakes the whole (unit, day) occurrence
+		}
+	}
+	out := make([]occurrence, 0, len(order))
+	for _, k := range order {
+		out = append(out, occurrence{ref: k.ref, day: k.day, eraWeight: weights[k]})
 	}
 	return out
 }
@@ -556,9 +571,7 @@ func tally(s *store.State, e *entry.Entry) Tally {
 	var t Tally
 	addFor := func(x *entry.Entry) {
 		for _, o := range occurrences(x) {
-			if !slices.Contains(t.For, o) {
-				t.For = append(t.For, o)
-			}
+			t.For = mergeOccurrence(t.For, o)
 		}
 		for _, k := range x.Kinds {
 			if !slices.Contains(t.Kinds, k) {
@@ -587,15 +600,13 @@ func tally(s *store.State, e *entry.Entry) Tally {
 	if e.Grain == entry.Action && e.Count > len(t.For) {
 		// sightings whose lines were trimmed still count
 		for i := len(t.For); i < e.Count; i++ {
-			t.For = append(t.For, occurrence{"trimmed", e.First})
+			t.For = append(t.For, occurrence{ref: "trimmed", day: e.First})
 		}
 	}
 	for _, id := range e.Counters {
 		if m := s.Entries[id]; m != nil {
 			for _, o := range occurrences(m) {
-				if !slices.Contains(t.Against, o) {
-					t.Against = append(t.Against, o)
-				}
+				t.Against = mergeOccurrence(t.Against, o)
 			}
 		}
 	}

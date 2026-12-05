@@ -28,7 +28,7 @@ func days(n int) []string {
 func occ(ds ...string) []occurrence {
 	var out []occurrence
 	for i, d := range ds {
-		out = append(out, occurrence{fmt.Sprintf("chats/%d", i), d})
+		out = append(out, occurrence{ref: fmt.Sprintf("chats/%d", i), day: d})
 	}
 	return out
 }
@@ -65,13 +65,13 @@ func TestSettleMuchData(t *testing.T) {
 	e := &entry.Entry{Grain: entry.Class, Origin: entry.Behavior, Status: entry.Candidate, Last: today}
 	var five, six []occurrence
 	for i := 0; i < 6; i++ {
-		six = append(six, occurrence{fmt.Sprintf("chats/%d", i), ds[50+i]})
+		six = append(six, occurrence{ref: fmt.Sprintf("chats/%d", i), day: ds[50+i]})
 	}
 	five = six[:5]
 	against := func(n int, from int) []occurrence {
 		var out []occurrence
 		for i := 0; i < n; i++ {
-			out = append(out, occurrence{fmt.Sprintf("chats/x%d", i), ds[from+i]})
+			out = append(out, occurrence{ref: fmt.Sprintf("chats/x%d", i), day: ds[from+i]})
 		}
 		return out
 	}
