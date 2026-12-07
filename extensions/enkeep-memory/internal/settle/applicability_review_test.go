@@ -97,7 +97,7 @@ func TestReviewM1ReachEveryTurnNeverWidensPlace(t *testing.T) {
 	if d.Place.Value != TriUnlimited || len(d.Place.LimitedTo) != 0 {
 		t.Fatalf("M1-D value=%q limited=%+v", d.Place.Value, d.Place.LimitedTo)
 	}
-	if !containsPlace(d.Place.UsedAt, Place{Project: "old-ws"}) {
+	if !containsPlace(d.Place.UsedAt, Place{System: SystemPersona, Project: "old-ws"}) {
 		t.Errorf("M1-D UsedAt=%+v missing old-ws citation", d.Place.UsedAt)
 	}
 	if got := Match(d, reviewSession(Place{System: SystemPersona}, true, ActorMain, "2026-12-06")); !got.Shown {
