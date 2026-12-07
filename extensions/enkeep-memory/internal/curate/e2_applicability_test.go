@@ -88,7 +88,7 @@ func TestE2ScopesOfUnstatedIsEmpty(t *testing.T) {
 			[]entry.Scope{{Kind: entry.ScopeProject, Name: "synth-new-project"}}},
 	}
 	for _, tc := range cases {
-		t.Run(tc.Name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			got := scopesOf(tc.f, tc.scope, tc.object, tc.k)
 			// nil and an empty non-nil slice are the same "no scope" value here.
 			if !reflect.DeepEqual(got, tc.want) && !(len(got) == 0 && len(tc.want) == 0) {
