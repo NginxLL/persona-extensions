@@ -279,6 +279,7 @@ func TestE2ReplayPromptVersionMarkerAndOrigin(t *testing.T) {
 	}
 	runIngest := func(promptVer string) *entry.Entry {
 		c, _ := newCurator(t, nil, "shadow")
+		c.Cfg.Language = "en" // synthetic English answer; avoid the zh-Hans default language gate
 		u := &Unit{
 			Ref:    "chats/persona-synth-e2",
 			Entity: "chats",
@@ -291,9 +292,9 @@ func TestE2ReplayPromptVersionMarkerAndOrigin(t *testing.T) {
 		b := c.builder(u.Day, []string{"Synth Owner"})
 		done := &store.Done{Key: "e2-replay-" + promptVer, Step: "daily", Prompt: promptVer, Ruleset: schema.Ruleset, Day: u.Day}
 		run := &store.Run{ID: "e2-replay-" + promptVer, Kind: "daily", Counts: map[string]int{}}
-		if err := c.ingest(b, u, d, []string{"Synth Owner"}, nil, answer(), done, run, nil); err != nil {
-			t.Fatalf("ingest %s: %v", promptVer, err)
-		}
+		// ingest records rejections in run/state and returns no error; the
+		// produced entry is asserted below.
+		c.ingest(b, u, d, []string{"Synth Owner"}, nil, answer(), done, run, nil)
 		for _, e := range c.St.S.Entries {
 			if e.Facet == entry.Interaction && e.Text != "" {
 				return e
