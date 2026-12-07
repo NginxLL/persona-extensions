@@ -20,9 +20,9 @@ type applicabilityCaseFile struct {
 }
 
 type applicabilityCase struct {
-	ID       string                      `json:"id"`
+	ID       string                       `json:"id"`
 	Input    ApplicabilityInput           `json:"input"`
-	Want     applicabilityCaseWant       `json:"want"`
+	Want     applicabilityCaseWant        `json:"want"`
 	Sessions []applicabilitySessionExpect `json:"sessions"`
 }
 
@@ -43,8 +43,10 @@ type applicabilitySessionExpect struct {
 	WantReason          HideReason   `json:"want_reason"`
 	WantCite            *bool        `json:"want_cite"`
 	WantNoteContains    string       `json:"want_note_contains"`
-	WantPlaceUnverified *bool       `json:"want_place_unverified"`
-	WantActorUnverified *bool       `json:"want_actor_unverified"`
+	WantNoteContainsAll []string     `json:"want_note_contains_all"`
+	WantNoteNotContains []string     `json:"want_note_not_contains"`
+	WantPlaceUnverified *bool        `json:"want_place_unverified"`
+	WantActorUnverified *bool        `json:"want_actor_unverified"`
 }
 
 func loadApplicabilityCases(t *testing.T) []applicabilityCase {
@@ -108,6 +110,16 @@ func TestApplicabilityGoldenTable(t *testing.T) {
 					}
 					if se.WantNoteContains != "" && !strings.Contains(got.CitationNote, se.WantNoteContains) {
 						t.Errorf("citation note %q does not contain %q", got.CitationNote, se.WantNoteContains)
+					}
+					for _, sub := range se.WantNoteContainsAll {
+						if !strings.Contains(got.CitationNote, sub) {
+							t.Errorf("citation note %q does not contain %q", got.CitationNote, sub)
+						}
+					}
+					for _, sub := range se.WantNoteNotContains {
+						if strings.Contains(got.CitationNote, sub) {
+							t.Errorf("citation note %q unexpectedly contains %q", got.CitationNote, sub)
+						}
 					}
 					if se.WantPlaceUnverified != nil && got.PlaceUnverified != *se.WantPlaceUnverified {
 						t.Errorf("place_unverified = %v, want %v", got.PlaceUnverified, *se.WantPlaceUnverified)
@@ -362,8 +374,8 @@ func TestActorLimitedToWorker(t *testing.T) {
 // a deadline.
 func TestTimeDeadlinesAndRoughMarkers(t *testing.T) {
 	withDeadline := ApplicabilityInput{
-		ID: "synth-deadline",
-		Vt: &entry.ValidTime{F: "2026-01-01", T: "2026-11-30", P: entry.VTPrecDay, B: entry.VTBasisStated},
+		ID:       "synth-deadline",
+		Vt:       &entry.ValidTime{F: "2026-01-01", T: "2026-11-30", P: entry.VTPrecDay, B: entry.VTBasisStated},
 		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-d", Day: "2026-01-02"}},
 	}
 	app := ComputeApplicability(withDeadline)
@@ -384,8 +396,8 @@ func TestTimeDeadlinesAndRoughMarkers(t *testing.T) {
 
 	// Month precision end.
 	monthEnd := ApplicabilityInput{
-		ID: "synth-month-end",
-		Vt: &entry.ValidTime{T: "2026-11", P: entry.VTPrecMonth},
+		ID:       "synth-month-end",
+		Vt:       &entry.ValidTime{T: "2026-11", P: entry.VTPrecMonth},
 		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-m", Day: "2026-10-01"}},
 	}
 	mApp := ComputeApplicability(monthEnd)
@@ -396,9 +408,9 @@ func TestTimeDeadlinesAndRoughMarkers(t *testing.T) {
 	// Rough horizon ("weeks") plus a seed effective marker: a from-bound is
 	// taken, but no to-bound is invented.
 	rough := ApplicabilityInput{
-		ID:      "synth-rough",
-		Horizon: entry.HorizonWeeks,
-		Seed:    &entry.SeedInfo{Source: "synth-source", ID: "s1", Effective: "2026-10-01", Expiring: "recent"},
+		ID:       "synth-rough",
+		Horizon:  entry.HorizonWeeks,
+		Seed:     &entry.SeedInfo{Source: "synth-source", ID: "s1", Effective: "2026-10-01", Expiring: "recent"},
 		Evidence: []entry.Evidence{{Source: "seed", Ref: "seed/synth-source/s1", Day: "2026-10-01"}},
 	}
 	rApp := ComputeApplicability(rough)
@@ -414,8 +426,8 @@ func TestTimeDeadlinesAndRoughMarkers(t *testing.T) {
 
 	// Todo reference unresolved vs resolved.
 	todo := ApplicabilityInput{
-		ID:      "synth-todo",
-		TodoEnd: &TodoEndRef{TodoID: "todo-synth-7"},
+		ID:       "synth-todo",
+		TodoEnd:  &TodoEndRef{TodoID: "todo-synth-7"},
 		Evidence: []entry.Evidence{{Source: entry.SrcTodo, Ref: "todos/todo-synth-7", Day: "2026-11-25"}},
 	}
 	tApp := ComputeApplicability(todo)
@@ -441,8 +453,8 @@ func TestOldStateFixtureLoadsAndStable(t *testing.T) {
 		t.Fatalf("read old state fixture: %v", err)
 	}
 	var state struct {
-		Version int                            `json:"version"`
-		Entries map[string]*entry.Entry       `json:"entries"`
+		Version int                     `json:"version"`
+		Entries map[string]*entry.Entry `json:"entries"`
 	}
 	if err := json.Unmarshal(raw, &state); err != nil {
 		t.Fatalf("unmarshal old state: %v", err)
@@ -520,11 +532,11 @@ func TestOldStateFixtureLoadsAndStable(t *testing.T) {
 // (which only feed sorted sets/citations) does not change the bytes.
 func TestComputeByteIdenticalAndOrderIndependent(t *testing.T) {
 	in := ApplicabilityInput{
-		ID:     "synth-determinism",
-		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
-		Reach:  entry.ReachProject,
+		ID:      "synth-determinism",
+		Scopes:  []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
+		Reach:   entry.ReachProject,
 		Horizon: entry.HorizonLasting,
-		Vt:     &entry.ValidTime{F: "2026-01-01", T: "2027-01-01", P: entry.VTPrecDay},
+		Vt:      &entry.ValidTime{F: "2026-01-01", T: "2027-01-01", P: entry.VTPrecDay},
 		Evidence: []entry.Evidence{
 			{Source: entry.SrcAssistant, Ref: "chats/synth-det-2", Day: "2026-12-02", N: 2, SessionClass: entry.SessionDirectHuman, Workspace: "project-alpha"},
 			{Source: entry.SrcAgent, Ref: "agents/synth-det-1", Day: "2026-12-01", N: 5, SessionClass: entry.SessionDispatchedTask, Workspace: "project-alpha"},
@@ -763,10 +775,14 @@ func TestCitationTailBySessionLine(t *testing.T) {
 	if !gotBW.Shown || gotBW.Cite || gotBW.CiteReason != CiteReasonEvidencedHere {
 		t.Errorf("⑥ B after widen: shown=%v cite=%v reason=%q", gotBW.Shown, gotBW.Cite, gotBW.CiteReason)
 	}
+	bTaskSess := SessionFacts{Place: Place{System: SystemPersona, Project: "project-beta", Task: "chats/b-task"}, Now: now}
+	if gotBTask := Match(appWiden, bTaskSess); !gotBTask.Shown || gotBTask.Cite || gotBTask.CiteReason != CiteReasonEvidencedHere {
+		t.Errorf("⑥ B task after widen: shown=%v cite=%v reason=%q", gotBTask.Shown, gotBTask.Cite, gotBTask.CiteReason)
+	}
 	cSess := SessionFacts{Place: Place{System: SystemPersona, Project: "project-gamma"}, Now: now}
 	gotC := Match(appWiden, cSess)
-	if !gotC.Shown || !gotC.Cite || !strings.Contains(gotC.CitationNote, "project-alpha") {
-		t.Errorf("⑥ C after B widen: shown=%v cite=%v note=%q", gotC.Shown, gotC.Cite, gotC.CitationNote)
+	if !gotC.Shown || !gotC.Cite || !strings.Contains(gotC.CitationNote, "project-alpha") || !strings.Contains(gotC.CitationNote, "project-beta") {
+		t.Errorf("⑥ C after B widen (R8): shown=%v cite=%v note=%q want both alpha and beta", gotC.Shown, gotC.Cite, gotC.CitationNote)
 	}
 
 	revoked := widenB
@@ -780,5 +796,12 @@ func TestCitationTailBySessionLine(t *testing.T) {
 	gotBR := Match(appRevoked, bSess)
 	if !gotBR.Shown || !gotBR.Cite || gotBR.CiteReason != CiteReasonUnstatedOrigin {
 		t.Errorf("⑥ B after revoke: shown=%v cite=%v reason=%q, want citation restored", gotBR.Shown, gotBR.Cite, gotBR.CiteReason)
+	}
+	if strings.Contains(gotBR.CitationNote, "project-beta") {
+		t.Errorf("⑥ B after revoke: note %q still contains revoked project-beta", gotBR.CitationNote)
+	}
+	gotCR := Match(appRevoked, cSess)
+	if !gotCR.Shown || !gotCR.Cite || !strings.Contains(gotCR.CitationNote, "project-alpha") || strings.Contains(gotCR.CitationNote, "project-beta") {
+		t.Errorf("⑥ C after revoke: shown=%v cite=%v note=%q want alpha only", gotCR.Shown, gotCR.Cite, gotCR.CitationNote)
 	}
 }

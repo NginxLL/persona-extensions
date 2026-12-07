@@ -35,8 +35,8 @@ type SessionFacts struct {
 	// e.g. a configured "main" space, does not conflict with business spaces).
 	MainConversation bool `json:"main_conversation,omitempty"`
 	// Actor is who is doing in the current session. Empty means the session
-	// actor is unknown; an actor-limited entry is then shown with
-	// ActorUnverified=true instead of being hidden (ruling R7).
+	// actor is unknown; an actor-limited or actor-excluded entry is then shown
+	// with ActorUnverified=true instead of being hidden (ruling R7).
 	Actor ActorRole `json:"actor,omitempty"`
 	// Now is the deterministic current moment at one of the locked
 	// precisions: "YYYY", "YYYY-MM" or "YYYY-MM-DD".
@@ -77,8 +77,9 @@ const (
 // decision; Citations are always returned (a defensive copy) for the assembly
 // layer to render localized provenance (ruling R8: the library gives
 // structured results; user-facing copy belongs to E4). PlaceUnverified and
-// ActorUnverified mark session facts that were too incomplete to verify a
-// concrete constraint; the entry is still carried per rulings R4④/R7.
+// ActorUnverified mark session facts or entry coordinates that were too
+// incomplete to verify a constraint/exclusion; the entry is still carried per
+// rulings R4④/⑤ and R7.
 type MatchResult struct {
 	Shown           bool       `json:"shown"`
 	Reason          HideReason `json:"reason,omitempty"`
@@ -94,20 +95,19 @@ type MatchResult struct {
 // Match checks the three computed readings against the current session facts
 // under the governing principle: exclusion needs evidence, removing a
 // citation needs evidence, and unknown facts neither exclude nor suppress.
+// All place-line decisions (exclusions, positive constraints, citation
+// suppression, and unverified marking) delegate exclusively to the geometry
+// primitives in applicability_place.go.
 //
-// Evaluation order: place correction exclusions, positive place constraint
-// (with R4④ coarse-session and R4⑤ empty-system handling), actor corrections
-// and constraint (R7 unknown actor), time expiry, then the per-session
+// Evaluation order: place correction exclusions, positive place constraint,
+// actor corrections and constraint, time expiry, then the per-session
 // citation-tail decision. The first hard failure is reported.
 func Match(a Applicability, f SessionFacts) MatchResult {
 	r := MatchResult{Shown: true, Citations: cloneCitations(a.Citations)}
 	actor := normalizeActorRole(f.Actor)
 
-	ps := f.Place
-	sc := placeCoords(ps)
-	sessSysUnknown := sc[0] == ""
-	// A non-main session that only knows its system (no space/project/task).
-	coarseNonMain := !f.MainConversation && finestLevel(sc) <= 0
+	sessNode := sessionPlaceNode(f)
+	sessSysUnknown := sessNode.kind == placeKindSystemUnknown
 
 	placeUnverified := a.Place.SystemUnknown || sessSysUnknown
 	actorUnverified := false
@@ -115,93 +115,101 @@ func Match(a Applicability, f SessionFacts) MatchResult {
 	// --- Place correction exclusions (hard evidence) ---
 	if a.Place.ExcludeAll {
 		lifted := false
+		unknownLift := false
 		for _, w := range a.Place.WidenedTo {
-			if placeCovers(w, ps) {
+			wn := explicitPlaceNode(w)
+			if placeCovers(wn, sessNode) {
 				lifted = true
 				break
 			}
+			if placeIndeterminate(wn, sessNode) {
+				unknownLift = true
+			}
 		}
 		if !lifted {
-			return hiddenResult(r, HidePlaceCorrected,
-				"corrected as not applicable at every place")
+			if unknownLift {
+				placeUnverified = true
+			} else {
+				return hiddenResult(r, HidePlaceCorrected,
+					"corrected as not applicable at every place")
+			}
 		}
 	}
 	for _, x := range a.Place.NotApplicableAt {
-		if placeCovers(x, ps) {
+		xn := explicitPlaceNode(x)
+		switch {
+		case placeCovers(xn, sessNode):
+			lifted, unknownLift := widenedLiftsExclusion(xn, a.Place.WidenedTo, sessNode)
+			if lifted {
+				continue
+			}
+			if unknownLift {
+				placeUnverified = true
+				continue
+			}
 			return hiddenResult(r, HidePlaceCorrected,
 				"corrected as not applicable at "+placeLabel(x))
+		case placeIndeterminate(xn, sessNode):
+			// Ruling R4④/⑤ and N2/N6: cannot verify whether the exclusion covers
+			// this session (e.g. coarse session, missing layer, empty system).
+			placeUnverified = true
 		}
 	}
 
 	// --- Positive place constraint ---
 	if a.Place.Value == TriLimited && len(a.Place.LimitedTo) > 0 {
 		matched := false
-		unknownConstraint := false
+		unknown := false
 		for _, c := range a.Place.LimitedTo {
-			cc := placeCoords(c)
-			if cc[0] == "" {
-				// R4⑤: a constraint with no system is unknown; it never
-				// excludes and is surfaced via the unverified mark.
-				unknownConstraint = true
-				continue
-			}
-			switch {
-			case f.MainConversation:
-				// R4③: the main conversation is checked against the system
-				// only; its space slug never conflicts with business spaces.
-				if cc[0] == sc[0] {
-					matched = true
-				}
-			case coarseNonMain:
-				// R4④: a system-only non-main session is not a top ancestor of
-				// concrete places; a system-level node still matches, while
-				// concrete constraints are unverified (show + mark below).
-				if cc[1] == "" && cc[2] == "" && cc[3] == "" && cc[0] == sc[0] {
-					matched = true
-				}
-			default:
-				if placeLineMatch(c, ps) {
-					matched = true
-				}
-			}
-			if matched {
+			cn := explicitPlaceNode(c)
+			if placeSameLine(cn, sessNode) {
+				matched = true
 				break
+			}
+			if placeIndeterminate(cn, sessNode) {
+				unknown = true
 			}
 		}
 		if !matched {
-			switch {
-			case unknownConstraint:
+			if unknown {
+				// Same system without conflict (missing session/constraint
+				// layer or coarse session) or unknown system -> carry + mark.
 				placeUnverified = true
-			case sessSysUnknown:
-				// R4⑤: the session system itself is unknown.
-				placeUnverified = true
-			case coarseNonMain && placeHasConcreteCoordinate(a.Place.LimitedTo):
-				// R4④: system matches but the session location is too coarse to
-				// verify a concrete place; no evidence of mismatch -> carry.
-				placeUnverified = true
-			default:
+			} else {
 				return hiddenResult(r, HidePlaceMismatch,
-					"current place "+placeLabel(ps)+" is not on the entry's limited place line")
+					"current place "+placeLabel(f.Place)+" is not on the entry's limited place line")
 			}
 		}
 	}
 
 	// --- Actor dimension ---
 	if a.Actor.ExcludeAll {
-		lifted := actor != "" && roleIn(actor, a.Actor.WidenedTo)
-		if !lifted {
+		switch {
+		case len(a.Actor.WidenedTo) == 0:
+			return hiddenResult(r, HideActorCorrected,
+				"corrected as not applicable for every actor")
+		case actor == "":
+			actorUnverified = true
+		case !roleIn(actor, a.Actor.WidenedTo):
 			return hiddenResult(r, HideActorCorrected,
 				"corrected as not applicable for every actor")
 		}
 	}
-	if actor != "" && roleIn(actor, a.Actor.Excluded) {
-		return hiddenResult(r, HideActorCorrected,
-			"corrected as not applicable for actor "+string(actor))
+	if len(a.Actor.Excluded) > 0 {
+		switch {
+		case actor == "":
+			// Ruling R7 / N6: session actor unknown -> cannot verify exclusion;
+			// carry and mark instead of silently ignoring.
+			actorUnverified = true
+		case roleIn(actor, a.Actor.Excluded):
+			return hiddenResult(r, HideActorCorrected,
+				"corrected as not applicable for actor "+string(actor))
+		}
 	}
 	if a.Actor.Value == TriLimited && len(a.Actor.LimitedTo) > 0 {
 		switch {
 		case actor == "":
-			// R7: session actor unknown -> carry and mark, never hide.
+			// Ruling R7: session actor unknown -> carry and mark, never hide.
 			actorUnverified = true
 		case !roleIn(actor, a.Actor.LimitedTo):
 			return hiddenResult(r, HideActorMismatch,
@@ -214,22 +222,49 @@ func Match(a Applicability, f SessionFacts) MatchResult {
 		return hiddenResult(r, HideExpired, why)
 	}
 
-	// --- Citation tail for the unstated place reach, per session ---
-	if a.Place.Value == TriUnstated && len(a.Citations) > 0 {
-		if citationEvidencedHere(a.Place.UsedAt, f) {
+	// --- Citation tail for the unstated place reach, per session (ruling R8) ---
+	if a.Place.Value == TriUnstated && (len(a.Citations) > 0 || len(a.Place.UsedAt) > 0) {
+		if citationEvidencedHere(a.Place, sessNode) {
 			r.Cite = false
 			r.CiteReason = CiteReasonEvidencedHere
 			r.CitationNote = ""
 		} else {
 			r.Cite = true
 			r.CiteReason = CiteReasonUnstatedOrigin
-			r.CitationNote = RenderCitationNote(a.Citations)
+			if len(a.Citations) > 0 {
+				r.CitationNote = RenderCitationNote(a.Citations)
+			} else {
+				synth := citationsFromPlaces(a.Place.UsedAt)
+				r.Citations = synth
+				r.CitationNote = RenderCitationNote(synth)
+			}
 		}
 	}
 
 	r.PlaceUnverified = placeUnverified
 	r.ActorUnverified = actorUnverified
 	return r
+}
+
+// widenedLiftsExclusion checks whether an active narrower widening in widened
+// overrides exclusion xn for sessNode. By the correction-replay invariant, any
+// w remaining in WidenedTo with placeCompare(xn, wn) == placeRelAncestor was
+// appended strictly after xn (an earlier w would have been removed when xn was
+// replayed).
+func widenedLiftsExclusion(xn placeNode, widened []Place, sessNode placeNode) (lifted bool, unknownLift bool) {
+	for _, w := range widened {
+		wn := explicitPlaceNode(w)
+		if placeCompare(xn, wn) != placeRelAncestor {
+			continue
+		}
+		if placeCovers(wn, sessNode) {
+			return true, false
+		}
+		if placeIndeterminate(wn, sessNode) {
+			unknownLift = true
+		}
+	}
+	return false, unknownLift
 }
 
 func hiddenResult(r MatchResult, reason HideReason, detail string) MatchResult {
@@ -253,95 +288,49 @@ func cloneCitations(cs []Citation) []Citation {
 	return out
 }
 
-// placeCoords returns normalized coordinates in level order
-// [system, space, project, task].
-func placeCoords(p Place) [4]string {
-	return [4]string{normCoord(p.System), normCoord(p.Space), normCoord(p.Project), normCoord(p.Task)}
-}
-
-// finestLevel returns the index of the finest non-empty coordinate
-// (0 system .. 3 task), or -1 for an empty place.
-func finestLevel(c [4]string) int {
-	for i := 3; i >= 0; i-- {
-		if c[i] != "" {
-			return i
+func mainRootSystemSet(systems []string) map[string]bool {
+	if len(systems) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(systems))
+	for _, s := range systems {
+		if k := normCoord(s); k != "" {
+			out[k] = true
 		}
 	}
-	return -1
+	return out
 }
 
-// systemsMatch enforces the hard system boundary: both sides must name the
-// same non-empty system. An empty system is unknown and never matches.
-func systemsMatch(a, b Place) bool {
-	ca, cb := placeCoords(a), placeCoords(b)
-	return ca[0] != "" && cb[0] != "" && ca[0] == cb[0]
-}
-
-// lineNoConflict reports no coordinate at the same level conflicts when both
-// sides name a non-empty value. A missing middle level (e.g. one side omits
-// Space while sharing Project) is tolerated (ruling M4②).
-func lineNoConflict(a, b Place) bool {
-	ca, cb := placeCoords(a), placeCoords(b)
-	for i := 1; i < 4; i++ {
-		if ca[i] != "" && cb[i] != "" && ca[i] != cb[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// placeCovers reports whether target u is at the session position or an
-// ancestor of it on the place line: same non-empty system, no conflicting
-// named coordinate, and u's finest named level is not narrower than s's.
-// This is the directional predicate for exclusions propagating to
-// descendants and for the citation-here decision.
-func placeCovers(u, s Place) bool {
-	if !systemsMatch(u, s) || !lineNoConflict(u, s) {
-		return false
-	}
-	cu, cs := placeCoords(u), placeCoords(s)
-	lu, ls := finestLevel(cu), finestLevel(cs)
-	if lu < 0 || ls < 0 {
-		return false
-	}
-	return lu <= ls
-}
-
-// placeLineMatch is the bidirectional same-line test for positive constraints
-// (design 3.2: the current session and the constrained place are on one line
-// with one an ancestor of the other).
-func placeLineMatch(c, s Place) bool {
-	if !systemsMatch(c, s) || !lineNoConflict(c, s) {
-		return false
-	}
-	return placeCovers(c, s) || placeCovers(s, c)
-}
-
-// citationEvidencedHere implements the per-session citation suppression rule
-// (review ruling R4/R8 follow-up): a UsedAt place on the same line at the
-// session position or an ancestor means the locality is already evidenced.
-// The main conversation is the top occasion: only a root-level UsedAt node
-// (system coordinate only) evidences it; a project-level evidence node below
-// main never suppresses the note in the main dialogue. Empty-system nodes
-// never suppress (R4⑤).
-func citationEvidencedHere(used []Place, f SessionFacts) bool {
-	sc := placeCoords(f.Place)
-	for _, u := range used {
-		uc := placeCoords(u)
-		if uc[0] == "" || sc[0] == "" || uc[0] != sc[0] {
-			continue
-		}
-		if f.MainConversation {
-			if uc[1] == "" && uc[2] == "" && uc[3] == "" {
-				return true
-			}
-			continue
-		}
-		if placeCovers(u, f.Place) {
+// citationEvidencedHere implements the per-session citation suppression rule:
+// a UsedAt origin covers the current session iff placeCovers(usedNode, sessNode)
+// holds. True main-conversation origins (recorded in MainRootSystems) project
+// to placeKindSystemRoot and wrap all same-system sessions; unlocated non-main
+// origins and bare seed origins project to placeKindUnlocated and cover
+// nothing (ruling R4①). Empty-system nodes never suppress (ruling R4⑤).
+func citationEvidencedHere(pa PlaceApplicability, sessNode placeNode) bool {
+	mainRoots := mainRootSystemSet(pa.MainRootSystems)
+	for _, u := range pa.UsedAt {
+		if placeCovers(usedPlaceNode(u, mainRoots), sessNode) {
 			return true
 		}
 	}
 	return false
+}
+
+// citationsFromPlaces synthesizes structured citations from UsedAt when a
+// caller constructs Applicability with UsedAt populated and empty Citations.
+func citationsFromPlaces(ps []Place) []Citation {
+	out := make([]Citation, 0, len(ps))
+	for _, p := range ps {
+		if placeEmpty(p) {
+			continue
+		}
+		out = append(out, Citation{
+			System: normCoord(p.System),
+			Place:  cleanPlace(p),
+		})
+	}
+	return out
 }
 
 // timeDimensionActive evaluates the time reading at now. The date interval and
@@ -363,30 +352,36 @@ func timeDimensionActive(t TimeApplicability, now string) (bool, string) {
 }
 
 // RenderCitationNote renders the deterministic English line-tail provenance
-// note from citations. It deduplicates identical coordinate paths and sorts
-// the rendered parts; the structured Citations and Place.UsedAt remain the
-// source of truth for localized rendering by the E4 assembly layer (R8).
+// note from citations (evidence rows, uncovered seed origins, and active
+// "applies here too" correction places). It deduplicates identical coordinate
+// paths and sorts the rendered parts; the structured Citations and Place.UsedAt
+// remain the source of truth for localized rendering by the E4 assembly layer
+// (ruling R8).
 func RenderCitationNote(cs []Citation) string {
 	parts := make([]string, 0, len(cs))
 	seen := map[string]bool{}
 	for _, c := range cs {
 		fields := make([]string, 0, 6)
-		if c.System != "" {
-			fields = append(fields, c.System)
+		if sys := normCoord(c.System); sys != "" {
+			fields = append(fields, sys)
 		} else {
 			fields = append(fields, SystemUnknown)
 		}
-		if c.Place.Space != "" {
-			fields = append(fields, c.Place.Space)
+		if sp := strings.TrimSpace(c.Place.Space); sp != "" {
+			fields = append(fields, sp)
 		}
-		if c.Place.Project != "" {
-			fields = append(fields, c.Place.Project)
+		if pr := strings.TrimSpace(c.Place.Project); pr != "" {
+			fields = append(fields, pr)
 		}
-		if c.Day != "" {
-			fields = append(fields, c.Day)
+		ref := strings.TrimSpace(c.Ref)
+		if tk := strings.TrimSpace(c.Place.Task); tk != "" && !strings.EqualFold(tk, ref) {
+			fields = append(fields, tk)
 		}
-		if c.Ref != "" {
-			fields = append(fields, c.Ref)
+		if day := strings.TrimSpace(c.Day); day != "" {
+			fields = append(fields, day)
+		}
+		if ref != "" {
+			fields = append(fields, ref)
 		}
 		s := strings.Join(fields, " / ")
 		if seen[s] {

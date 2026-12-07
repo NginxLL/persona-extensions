@@ -64,14 +64,23 @@ type ApplicabilityCorrection struct {
 	DirectUser bool `json:"direct_user,omitempty"`
 }
 
+// widenedPlaceRecord keeps the active widened place along with the event
+// metadata needed to emit deterministic R8 provenance citations.
+type widenedPlaceRecord struct {
+	place Place
+	at    string
+	id    string
+}
+
 // correctionState is the folded active effect of a correction log. Maps are
 // keyed by canonical coordinates/roles so same-target overrides collapse
 // deterministically; slices are emitted sorted by the caller.
 type correctionState struct {
-	placeExcluded   map[string]Place
-	placeWidened    map[string]Place
-	placeExcludeAll bool
-	placeUnlimited  bool
+	placeExcluded       map[string]Place
+	placeWidened        map[string]widenedPlaceRecord
+	placeExcludeAll     bool
+	placeUnlimited      bool
+	placeHasEmptySystem bool
 
 	actorExcluded   map[ActorRole]bool
 	actorWidened    map[ActorRole]bool
@@ -85,48 +94,62 @@ type correctionState struct {
 func newCorrectionState() correctionState {
 	return correctionState{
 		placeExcluded: map[string]Place{},
-		placeWidened:  map[string]Place{},
+		placeWidened:  map[string]widenedPlaceRecord{},
 		actorExcluded: map[ActorRole]bool{},
 		actorWidened:  map[ActorRole]bool{},
 	}
 }
 
-// correctionDimension resolves the explicit dimension or infers it from the
-// event's target fields.
+// cleanPlace normalizes the system key (lower-cased per R5) and trims display
+// whitespace on the remaining coordinates while preserving their casing.
+func cleanPlace(p Place) Place {
+	return Place{
+		System:  normCoord(p.System),
+		Space:   strings.TrimSpace(p.Space),
+		Project: strings.TrimSpace(p.Project),
+		Task:    strings.TrimSpace(p.Task),
+	}
+}
+
+// correctionDimension resolves the explicit dimension (case-insensitively) or
+// infers it from the event's target fields.
 func correctionDimension(e ApplicabilityCorrection) CorrectionDimension {
-	switch strings.TrimSpace(string(e.Dimension)) {
+	switch normCoord(string(e.Dimension)) {
 	case string(CorrectionDimensionPlace):
 		return CorrectionDimensionPlace
 	case string(CorrectionDimensionActor):
 		return CorrectionDimensionActor
 	}
-	if e.Actor != "" {
+	if normalizeActorRole(e.Actor) != "" {
 		return CorrectionDimensionActor
 	}
 	return CorrectionDimensionPlace
 }
 
-// resolveRevokedIDs returns the IDs of events whose effects are cancelled by
-// an effective Revoke. The scan runs backwards so revoke chains
-// (revoke of a revoke) resolve in the right order: a Revoke that is itself
-// in the revoked set when reached has been cancelled by a later effective
-// Revoke and therefore does not cancel its own target. A Revoke only cancels
-// a target whose event precedes it in the log.
-func resolveRevokedIDs(events []ApplicabilityCorrection) map[string]bool {
-	indexByID := make(map[string]int, len(events))
+func normalizeCorrectionType(t ApplicabilityCorrectionType) ApplicabilityCorrectionType {
+	return ApplicabilityCorrectionType(normCoord(string(t)))
+}
+
+// resolveRevokedIndices returns the slice indices of events whose effects are
+// cancelled by an effective Revoke. The scan runs backwards so revoke chains
+// (revoke of a revoke) resolve in the right order: a Revoke whose own index is
+// revoked when reached has been cancelled by a later effective Revoke and
+// therefore does not cancel its own target. A Revoke only cancels targets whose
+// events strictly precede it in the log.
+func resolveRevokedIndices(events []ApplicabilityCorrection) map[int]bool {
+	indicesByID := make(map[string][]int, len(events))
 	for i, e := range events {
 		if id := strings.TrimSpace(e.ID); id != "" {
-			indexByID[id] = i
+			indicesByID[id] = append(indicesByID[id], i)
 		}
 	}
-	revoked := map[string]bool{}
+	revoked := map[int]bool{}
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
-		if e.Type != ApplicabilityRevoke {
+		if normalizeCorrectionType(e.Type) != ApplicabilityRevoke {
 			continue
 		}
-		rid := strings.TrimSpace(e.ID)
-		if rid != "" && revoked[rid] {
+		if revoked[i] {
 			// This revoke was itself cancelled by a later effective revoke.
 			continue
 		}
@@ -134,36 +157,43 @@ func resolveRevokedIDs(events []ApplicabilityCorrection) map[string]bool {
 		if target == "" {
 			continue
 		}
-		ti, ok := indexByID[target]
-		if !ok || ti >= i {
-			// Unknown target or a revoke written before its target: no effect.
-			continue
+		for _, ti := range indicesByID[target] {
+			if ti < i {
+				revoked[ti] = true
+			}
 		}
-		revoked[target] = true
 	}
 	return revoked
 }
 
 // replayApplicabilityCorrections folds the active events in append order.
-// Later events override earlier ones for the same target: a concrete
-// HereToo lifts a prior NotHere at the same place/actor; a concrete NotHere
-// removes a prior HereToo widening; a direct global HereToo clears prior
-// local exclusions and sets the dimension unlimited; a global NotHere sets
-// the whole-dimension exclusion until a later overriding event.
+// Later events override earlier ones in the same dimension (ruling R3):
+//   - a concrete HereToo lifts prior NotHere exclusions at the same target or
+//     any target covered by it, and joins the active widened set;
+//   - a concrete NotHere removes prior HereToo widens at the same target or any
+//     target covered by it, and joins the active exclusion set;
+//   - a direct global HereToo clears prior ExcludeAll and local exclusions and
+//     sets Unlimited;
+//   - a global NotHere clears prior Unlimited, local widens, and local
+//     exclusions, and sets ExcludeAll so no contradictory Unlimited+ExcludeAll
+//     state can ever be produced.
 func replayApplicabilityCorrections(events []ApplicabilityCorrection) correctionState {
 	st := newCorrectionState()
-	revoked := resolveRevokedIDs(events)
+	revoked := resolveRevokedIndices(events)
 
-	for _, e := range events {
-		if id := strings.TrimSpace(e.ID); id != "" && revoked[id] {
+	for i, e := range events {
+		if revoked[i] {
 			continue
 		}
 		dim := correctionDimension(e)
-		switch e.Type {
+		switch normalizeCorrectionType(e.Type) {
 		case ApplicabilityNotHere:
 			if dim == CorrectionDimensionActor {
 				if e.All {
 					st.actorExcludeAll = true
+					st.actorUnlimited = false
+					st.actorWidened = map[ActorRole]bool{}
+					st.actorExcluded = map[ActorRole]bool{}
 					continue
 				}
 				if r := normalizeActorRole(e.Actor); r != "" {
@@ -174,12 +204,22 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 			}
 			if e.All {
 				st.placeExcludeAll = true
+				st.placeUnlimited = false
+				st.placeWidened = map[string]widenedPlaceRecord{}
+				st.placeExcluded = map[string]Place{}
 				continue
 			}
 			if e.Place != nil {
-				k := placeKey(*e.Place)
-				st.placeExcluded[k] = *e.Place
+				p := cleanPlace(*e.Place)
+				k := placeKey(p)
+				st.placeExcluded[k] = p
 				delete(st.placeWidened, k)
+				pn := explicitPlaceNode(p)
+				for wk, wr := range st.placeWidened {
+					if placeCovers(pn, explicitPlaceNode(wr.place)) {
+						delete(st.placeWidened, wk)
+					}
+				}
 			}
 
 		case ApplicabilityHereToo:
@@ -211,14 +251,40 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 				continue
 			}
 			if e.Place != nil {
-				k := placeKey(*e.Place)
+				p := cleanPlace(*e.Place)
+				k := placeKey(p)
 				delete(st.placeExcluded, k)
-				st.placeWidened[k] = *e.Place
+				pn := explicitPlaceNode(p)
+				for ek, ep := range st.placeExcluded {
+					if placeCovers(pn, explicitPlaceNode(ep)) {
+						delete(st.placeExcluded, ek)
+					}
+				}
+				st.placeWidened[k] = widenedPlaceRecord{
+					place: p,
+					at:    strings.TrimSpace(e.At),
+					id:    strings.TrimSpace(e.ID),
+				}
 			}
 
 		case ApplicabilityRevoke:
-			// Revocation effects are resolved by resolveRevokedIDs; the
+			// Revocation effects are resolved by resolveRevokedIndices; the
 			// revoke event itself has no scope transition.
+		}
+	}
+
+	for _, p := range st.placeExcluded {
+		if normCoord(p.System) == "" {
+			st.placeHasEmptySystem = true
+			break
+		}
+	}
+	if !st.placeHasEmptySystem {
+		for _, wr := range st.placeWidened {
+			if normCoord(wr.place.System) == "" {
+				st.placeHasEmptySystem = true
+				break
+			}
 		}
 	}
 
@@ -230,6 +296,39 @@ func placeMapValues(m map[string]Place) []Place {
 	out := make([]Place, 0, len(m))
 	for _, p := range m {
 		out = append(out, p)
+	}
+	return out
+}
+
+func widenedPlaceValues(m map[string]widenedPlaceRecord) []Place {
+	out := make([]Place, 0, len(m))
+	for _, wr := range m {
+		out = append(out, wr.place)
+	}
+	return out
+}
+
+func widenedPlaceCitations(m map[string]widenedPlaceRecord) []Citation {
+	out := make([]Citation, 0, len(m))
+	for _, wr := range m {
+		if placeEmpty(wr.place) {
+			continue
+		}
+		day := wr.at
+		if len(day) >= 10 && day[4] == '-' && day[7] == '-' {
+			day = day[:10]
+		}
+		ref := ""
+		if wr.id != "" {
+			ref = SourceCorrection + "/" + wr.id
+		}
+		out = append(out, Citation{
+			System: normCoord(wr.place.System),
+			Place:  wr.place,
+			Day:    day,
+			Source: SourceCorrection,
+			Ref:    ref,
+		})
 	}
 	return out
 }

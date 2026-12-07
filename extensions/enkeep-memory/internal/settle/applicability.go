@@ -62,10 +62,11 @@ const (
 // from another archive keep that archive's normalized source key, because two
 // systems have no common ancestor on the place line (design 3.2).
 const (
-	SystemPersona  = "persona"
-	SystemSeed     = "seed"
-	SystemRefPref  = "ref:"
-	SystemUnknown  = "unknown-system"
+	SystemPersona    = "persona"
+	SystemSeed       = "seed"
+	SystemRefPref    = "ref:"
+	SystemUnknown    = "unknown-system"
+	SourceCorrection = "correction"
 	defaultMainSpace = "main"
 )
 
@@ -108,7 +109,8 @@ type TodoEndRef struct {
 }
 
 // Citation is one provenance coordinate returned for the line-end source note
-// and for audit. It is built from an evidence row or a seed origin.
+// and for audit. It is built from an evidence row, a seed origin, or an active
+// "applies here too" correction (ruling R8).
 type Citation struct {
 	System string `json:"system,omitempty"`
 	Place  Place  `json:"place"`
@@ -173,9 +175,9 @@ type ApplicabilityInput struct {
 
 	// Seed mirrors entry.Entry.Seed: the import archive's origin and expiry
 	// markers (design 3.5 row 7, ruling R5). Seed.Source is itself a system
-	// origin and citation even when the entry has no evidence rows (hypothesis
-	// seed imports). Seed.Effective seeds the valid-from bound; Seed.Expiring
-	// ("recent"/"role") is a rough marker kept as basis only.
+	// origin and citation when the entry has no evidence covering that system
+	// (hypothesis seed imports). Seed.Effective seeds the valid-from bound;
+	// Seed.Expiring ("recent"/"role") is a rough marker kept as basis only.
 	Seed *entry.SeedInfo `json:"seed,omitempty"`
 
 	// TodoEnd is the reserved to-do-close end reference.
@@ -204,26 +206,36 @@ type PlaceApplicability struct {
 	Value TriState `json:"value"`
 	// LimitedTo are the positive binding nodes: resolved project/one-off
 	// scope and reach nodes, plus active concrete correction widens when the
-	// base reading is limited. Empty when Value is unlimited or unstated.
+	// base reading is limited (or solely active widens after ExcludeAll).
+	// Empty when Value is unlimited or unstated.
 	LimitedTo []Place `json:"limited_to"`
 	// UsedAt is the set of places where the entry was said or used: evidence
-	// location anchors, the seed origin and active "applies here too"
-	// targets. It is the growth record and the citation source; it never
+	// location anchors, a seed origin not already covered by evidence, and
+	// active "applies here too" targets. It is the growth record and never
 	// narrows by itself.
 	UsedAt []Place `json:"used_at"`
+	// MainRootSystems lists the normalized system keys for which UsedAt holds
+	// true system-root provenance (from main-conversation evidence or an
+	// explicit system-level "applies here too" widening). System-only entries
+	// in UsedAt whose system is NOT in MainRootSystems are unlocated origins
+	// (e.g. non-main evidence without ref, or bare seed origins) and never
+	// suppress citations as system roots (ruling R4①).
+	MainRootSystems []string `json:"main_root_systems,omitempty"`
 	// NotApplicableAt is the active set of places corrected as not
 	// applicable (revoked/overridden events removed). These are hard
 	// exclusions at the node and its descendants regardless of Value.
 	NotApplicableAt []Place `json:"not_applicable_at"`
 	// WidenedTo is the active set of concrete "applies here too" correction
-	// targets, kept separate for the global-exclusion lift check and audit.
+	// targets, kept separate for global/ancestor exclusion lift checks and
+	// audit.
 	WidenedTo []Place `json:"widened_to,omitempty"`
 	// ExcludeAll is set by an active global "not applicable everywhere"
-	// correction (unless a later direct global widening overrode it).
+	// correction (unless a later direct global widening overrode it). When
+	// ExcludeAll is true, Value is never TriUnlimited.
 	ExcludeAll bool `json:"exclude_all,omitempty"`
-	// SystemUnknown marks that a constraint/evidence/correction place carries
-	// no usable system key (ruling R4⑤): such nodes neither exclude nor
-	// suppress citations and the uncertainty is surfaced.
+	// SystemUnknown marks that a constraint, evidence row, citation, or active
+	// correction place carries no usable system key (ruling R4⑤): such nodes
+	// neither exclude nor suppress citations and the uncertainty is surfaced.
 	SystemUnknown bool `json:"system_unknown,omitempty"`
 	// Basis lists deterministic evidence codes behind the reading (audit).
 	Basis []string `json:"basis"`
@@ -231,7 +243,7 @@ type PlaceApplicability struct {
 
 // ActorApplicability is the computed who-is-doing reading (design 3.2).
 type ActorApplicability struct {
-	Value      TriState   `json:"value"`
+	Value      TriState    `json:"value"`
 	LimitedTo  []ActorRole `json:"limited_to"`
 	SeenAt     []ActorRole `json:"seen_at"`
 	Excluded   []ActorRole `json:"excluded"`
@@ -244,9 +256,10 @@ type ActorApplicability struct {
 // ruling R6).
 type TimeApplicability struct {
 	// Value is the three-way time reading: limited when an interval bound or
-	// a to-do reference exists; unlimited only when TimeUnlimitedStated is
-	// set by a direct long-term statement; unstated otherwise. Unlimited and
-	// unstated behave identically in matching (never expire).
+	// a non-empty to-do reference exists; unlimited only when
+	// TimeUnlimitedStated is set by a direct long-term statement; unstated
+	// otherwise. Unlimited and unstated behave identically in matching (never
+	// expire).
 	Value TriState `json:"value"`
 	// Vt is the effective interval used by matching: the entry envelope block
 	// with the seed effective marker filling an empty valid-from. Precision
@@ -260,7 +273,7 @@ type TimeApplicability struct {
 	// system-computed deadline (design 3.3).
 	RoughHorizon string `json:"rough_horizon,omitempty"`
 	// SeedExpiring is the seed expiry marker ("recent"/"role") kept as basis.
-	SeedExpiring string `json:"seed_expiring,omitempty"`
+	SeedExpiring string   `json:"seed_expiring,omitempty"`
 	Basis        []string `json:"basis"`
 }
 
@@ -270,7 +283,7 @@ type TimeApplicability struct {
 type Applicability struct {
 	ID        string             `json:"id,omitempty"`
 	Place     PlaceApplicability `json:"place"`
-	Actor     ActorApplicability  `json:"actor"`
+	Actor     ActorApplicability `json:"actor"`
 	Time      TimeApplicability  `json:"time"`
 	Citations []Citation         `json:"citations"`
 }
@@ -333,6 +346,21 @@ func seedOriginSystem(seed *entry.SeedInfo) string {
 	return normCoord(strings.TrimSpace(seed.Source))
 }
 
+// evidenceCoversSystem reports whether any evidence row already resolves to
+// the given normalized system key.
+func evidenceCoversSystem(evs []entry.Evidence, sys string) bool {
+	sys = normCoord(sys)
+	if sys == "" {
+		return false
+	}
+	for _, ev := range evs {
+		if SystemOfSource(ev.Source, ev.Ref) == sys {
+			return true
+		}
+	}
+	return false
+}
+
 // seedCitation builds the provenance coordinate for a seed origin. The day
 // uses the user-confirmed date when present, otherwise the import timestamp
 // truncated to a day.
@@ -346,10 +374,9 @@ func seedCitation(seed *entry.SeedInfo) Citation {
 		day = day[:10]
 	}
 	ref := ""
-	src := strings.TrimSpace(seed.Source)
 	id := strings.TrimSpace(seed.ID)
-	if src != "" && id != "" {
-		ref = SystemSeed + "/" + src + "/" + id
+	if sys != "" && id != "" {
+		ref = SystemSeed + "/" + sys + "/" + id
 	}
 	return Citation{System: sys, Place: Place{System: sys}, Day: day, Source: SystemSeed, Ref: ref}
 }
@@ -361,7 +388,7 @@ func seedCitation(seed *entry.SeedInfo) Citation {
 // explicit AddressedActors reading. Unknown/empty classes map to false so
 // legacy rows without the stamp never infer an actor.
 func ActorFromSessionClass(c entry.SessionClass) (ActorRole, bool) {
-	switch c {
+	switch entry.SessionClass(normCoord(string(c))) {
 	case entry.SessionDirectHuman:
 		return ActorMain, true
 	case entry.SessionCodingAgent, entry.SessionDispatchedTask, entry.SessionMetaDev:
@@ -381,21 +408,21 @@ func ComputeApplicability(in ApplicabilityInput) Applicability {
 	mainNames := mainSpaceNameSet(in.MainSpaceNames)
 	corr := replayApplicabilityCorrections(in.Corrections)
 
+	extraCitations := make([]Citation, 0, 1+len(corr.placeWidened))
+	if seedSys := seedOriginSystem(in.Seed); seedSys != "" && !evidenceCoversSystem(in.Evidence, seedSys) {
+		extraCitations = append(extraCitations, seedCitation(in.Seed))
+	}
+	extraCitations = append(extraCitations, widenedPlaceCitations(corr.placeWidened)...)
+
+	citations := buildCitations(in.Evidence, extraCitations...)
 	app := Applicability{
 		ID:        strings.TrimSpace(in.ID),
-		Citations: buildCitations(in.Evidence, seedCitationIfAny(in.Seed)...),
+		Place:     computePlace(in, corr, mainNames, citations),
+		Actor:     computeActor(in, corr),
+		Time:      computeTime(in),
+		Citations: citations,
 	}
-	app.Place = computePlace(in, corr, mainNames)
-	app.Actor = computeActor(in, corr)
-	app.Time = computeTime(in)
 	return app
-}
-
-func seedCitationIfAny(seed *entry.SeedInfo) []Citation {
-	if seed == nil || strings.TrimSpace(seed.Source) == "" {
-		return nil
-	}
-	return []Citation{seedCitation(seed)}
 }
 
 // mainSpaceNameSet builds the normalized set of space slugs that denote the
@@ -415,14 +442,14 @@ func mainSpaceNameSet(names []string) map[string]bool {
 }
 
 // isMainConversationEvidence reports whether an evidence row is a main
-// dialogue origin: an S1 assistant chat in a direct-human session with no
-// workspace stamp and a space that is either unstamped or one of the
-// caller-configured main space names (ruling R4③).
+// dialogue origin: an S1 assistant chat (case-insensitive) in a direct-human
+// session with no workspace stamp and a space that is either unstamped or one
+// of the caller-configured main space names (ruling R4③).
 func isMainConversationEvidence(ev entry.Evidence, mainNames map[string]bool) bool {
-	if strings.TrimSpace(ev.Source) != entry.SrcAssistant {
+	if !strings.EqualFold(strings.TrimSpace(ev.Source), entry.SrcAssistant) {
 		return false
 	}
-	if ev.SessionClass != entry.SessionDirectHuman {
+	if entry.SessionClass(normCoord(string(ev.SessionClass))) != entry.SessionDirectHuman {
 		return false
 	}
 	if strings.TrimSpace(ev.Workspace) != "" {
@@ -432,37 +459,55 @@ func isMainConversationEvidence(ev entry.Evidence, mainNames map[string]bool) bo
 	return space == "" || mainNames[space]
 }
 
-func computePlace(in ApplicabilityInput, corr correctionState, mainNames map[string]bool) PlaceApplicability {
+func computePlace(in ApplicabilityInput, corr correctionState, mainNames map[string]bool, citations []Citation) PlaceApplicability {
 	p := PlaceApplicability{
 		Value:           TriUnstated,
 		LimitedTo:       []Place{},
 		UsedAt:          []Place{},
 		NotApplicableAt: dedupPlaces(placeMapValues(corr.placeExcluded)),
-		WidenedTo:       dedupPlaces(placeMapValues(corr.placeWidened)),
+		WidenedTo:       dedupPlaces(widenedPlaceValues(corr.placeWidened)),
 		Basis:           []string{},
 	}
 	p.ExcludeAll = corr.placeExcludeAll
-	p.Basis = append(p.Basis, corr.basis...)
-
-	// Origin places from evidence and the seed source. These alone derive the
-	// system attached to bare scope nodes; correction targets never pollute
-	// scopeSystem (ruling R5).
-	origins := make([]Place, 0, len(in.Evidence)+1)
-	for _, ev := range in.Evidence {
-		origins = append(origins, evidenceUsedPlace(ev, mainNames))
-	}
-	if in.Seed != nil && strings.TrimSpace(in.Seed.Source) != "" {
-		origins = append(origins, Place{System: seedOriginSystem(in.Seed)})
-	}
-	systems := map[string]bool{}
-	for _, o := range origins {
-		if k := normCoord(o.System); k != "" {
-			systems[k] = true
+	for _, b := range corr.basis {
+		if strings.HasPrefix(b, "place_") {
+			p.Basis = append(p.Basis, b)
 		}
 	}
+
+	// Origin places from evidence and (only when not already covered by
+	// evidence) the seed source. These alone derive scopeSystem; correction
+	// targets never pollute scopeSystem (ruling R5).
+	origins := make([]Place, 0, len(in.Evidence)+1)
+	evSystems := map[string]bool{}
+	mainRoots := map[string]bool{}
+	evidenceHasEmptySystem := false
+
+	for _, ev := range in.Evidence {
+		usedPlace, isMain := evidenceOriginPlace(ev, mainNames)
+		origins = append(origins, usedPlace)
+		sys := normCoord(usedPlace.System)
+		if sys == "" {
+			evidenceHasEmptySystem = true
+		} else {
+			evSystems[sys] = true
+			if isMain {
+				mainRoots[sys] = true
+			}
+		}
+	}
+	if seedSys := seedOriginSystem(in.Seed); seedSys != "" && !evSystems[seedSys] {
+		// Seed origin is NOT main-conversation evidence, so it never joins
+		// mainRoots (ruling R4①/R5).
+		origins = append(origins, Place{System: seedSys})
+		evSystems[seedSys] = true
+	} else if in.Seed != nil && seedSys == "" && strings.TrimSpace(in.Seed.ID) != "" {
+		evidenceHasEmptySystem = true
+	}
+
 	scopeSystem := ""
-	if len(systems) == 1 {
-		for s := range systems {
+	if len(evSystems) == 1 {
+		for s := range evSystems {
 			scopeSystem = s
 		}
 	}
@@ -470,6 +515,11 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames map[str
 	used := append([]Place{}, origins...)
 	for _, w := range p.WidenedTo {
 		used = append(used, w)
+		// An explicit system-only "applies here too" target explicitly widens
+		// the whole system root.
+		if wn := explicitPlaceNode(w); wn.kind == placeKindSystemRoot {
+			mainRoots[wn.coords[0]] = true
+		}
 	}
 
 	baseNodes := make([]Place, 0)
@@ -477,7 +527,7 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames map[str
 	baseUnlimited := false
 
 	for _, sc := range in.Scopes {
-		switch strings.TrimSpace(sc.Kind) {
+		switch normCoord(sc.Kind) {
 		case entry.ScopeGlobal:
 			if in.LegacyDefaultGlobal {
 				// Old default fill: indistinguishable from "nothing written"
@@ -520,7 +570,7 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames map[str
 		basis = append(basis, "person_fact_place_unlimited")
 	}
 
-	switch strings.TrimSpace(in.Reach) {
+	switch normCoord(in.Reach) {
 	case entry.ReachOneOff:
 		// The extraction read "only this one occasion": bind to the specific
 		// evidence task/session nodes that carry a unit coordinate.
@@ -532,6 +582,10 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames map[str
 				}
 			}
 		}
+	case entry.ReachTaskKind:
+		// Task kind is an open condition judged by the current assistant from
+		// the full condition sentence, not a coordinate on the place line.
+		basis = append(basis, "reach_task_kind_to_condition_sentence")
 	case entry.ReachProject:
 		// "Within one project": bind to the distinct project coordinates on
 		// the evidence rows. R2: rows without a workspace resolve no node.
@@ -566,10 +620,29 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames map[str
 	}
 
 	p.UsedAt = dedupPlaces(used)
+	if len(mainRoots) > 0 {
+		roots := make([]string, 0, len(mainRoots))
+		for s := range mainRoots {
+			roots = append(roots, s)
+		}
+		sort.Strings(roots)
+		p.MainRootSystems = roots
+	}
 	p.Basis = sortedUniqueStrings(append(p.Basis, basis...))
 
 	baseNodes = dedupPlaces(baseNodes)
 	switch {
+	case p.ExcludeAll:
+		// An active global negation overrides prior Unlimited and base
+		// bindings so Unlimited+ExcludeAll is impossible (ruling R3). Only
+		// concrete widens appended AFTER the global negation survive.
+		if len(p.WidenedTo) > 0 {
+			p.Value = TriLimited
+			p.LimitedTo = dedupPlaces(p.WidenedTo)
+		} else {
+			p.Value = TriUnstated
+			p.LimitedTo = []Place{}
+		}
 	case baseUnlimited:
 		// R1 invariant: an unlimited reading carries no binding nodes.
 		p.Value = TriUnlimited
@@ -586,20 +659,28 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames map[str
 		p.LimitedTo = []Place{}
 	}
 
-	p.SystemUnknown = placeSetHasEmptySystem(p.LimitedTo, p.NotApplicableAt, p.WidenedTo, p.UsedAt)
+	p.SystemUnknown = evidenceHasEmptySystem ||
+		corr.placeHasEmptySystem ||
+		citationsHaveEmptySystem(citations) ||
+		placeSetHasEmptySystem(p.LimitedTo, p.NotApplicableAt, p.WidenedTo, p.UsedAt)
 	return p
 }
 
 func computeActor(in ApplicabilityInput, corr correctionState) ActorApplicability {
 	a := ActorApplicability{
-		Value:      TriUnstated,
-		LimitedTo:  []ActorRole{},
-		SeenAt:     []ActorRole{},
+		Value:     TriUnstated,
+		LimitedTo: []ActorRole{},
+		SeenAt:    []ActorRole{},
 		Excluded:  sortedUniqueRoles(actorMapKeys(corr.actorExcluded)),
 		WidenedTo: sortedUniqueRoles(actorMapKeys(corr.actorWidened)),
-		Basis:      []string{},
+		Basis:     []string{},
 	}
 	a.ExcludeAll = corr.actorExcludeAll
+	for _, b := range corr.basis {
+		if strings.HasPrefix(b, "actor_") {
+			a.Basis = append(a.Basis, b)
+		}
+	}
 
 	seen := make([]ActorRole, 0, len(in.Evidence))
 	for _, ev := range in.Evidence {
@@ -610,7 +691,23 @@ func computeActor(in ApplicabilityInput, corr correctionState) ActorApplicabilit
 	a.SeenAt = sortedUniqueRoles(seen)
 
 	baseRoles := sortedUniqueRoles(in.AddressedActors)
-	if len(baseRoles) > 0 {
+	switch {
+	case a.ExcludeAll:
+		// Active global actor negation overrides prior Unlimited and base
+		// addressees so Unlimited+ExcludeAll is impossible (ruling R3). Only
+		// concrete actor widens appended after the global negation survive.
+		if len(a.WidenedTo) > 0 {
+			a.Value = TriLimited
+			a.LimitedTo = sortedUniqueRoles(a.WidenedTo)
+		} else {
+			a.Value = TriUnstated
+			a.LimitedTo = []ActorRole{}
+		}
+	case corr.actorUnlimited:
+		a.Value = TriUnlimited
+		a.LimitedTo = []ActorRole{}
+		a.Basis = append(a.Basis, "direct_user_all_actors_correction")
+	case len(baseRoles) > 0:
 		// R3: active actor correction widens join the allowed role set.
 		merged := make([]ActorRole, 0, len(baseRoles)+len(a.WidenedTo))
 		merged = append(merged, baseRoles...)
@@ -618,15 +715,10 @@ func computeActor(in ApplicabilityInput, corr correctionState) ActorApplicabilit
 		a.LimitedTo = sortedUniqueRoles(merged)
 		a.Value = TriLimited
 		a.Basis = append(a.Basis, "sentence_addressee")
-	} else if len(a.WidenedTo) > 0 {
+	case len(a.WidenedTo) > 0:
 		// Growth on an unstated actor dimension is recorded but does not by
 		// itself declare a role limit (symmetric with place growth).
 		a.Basis = append(a.Basis, "actor_correction_widen_growth")
-	}
-	if corr.actorUnlimited {
-		a.Value = TriUnlimited
-		a.LimitedTo = []ActorRole{}
-		a.Basis = append(a.Basis, "direct_user_all_actors_correction")
 	}
 	a.Basis = sortedUniqueStrings(a.Basis)
 	return a
@@ -639,14 +731,17 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 
 	eff := &entry.ValidTime{}
 	if in.Vt != nil {
-		*eff = *in.Vt
-		if strings.TrimSpace(in.Vt.F) != "" || strings.TrimSpace(in.Vt.T) != "" {
+		eff.F = strings.TrimSpace(in.Vt.F)
+		eff.T = strings.TrimSpace(in.Vt.T)
+		eff.P = strings.TrimSpace(in.Vt.P)
+		eff.B = strings.TrimSpace(in.Vt.B)
+		if eff.F != "" || eff.T != "" {
 			hasBound = true
 			basis = append(basis, "valid_time_block")
 		}
 	}
 	if in.Seed != nil {
-		if d := strings.TrimSpace(in.Seed.Effective); d != "" && strings.TrimSpace(eff.F) == "" {
+		if d := strings.TrimSpace(in.Seed.Effective); d != "" && eff.F == "" {
 			eff.F = d
 			hasBound = true
 			basis = append(basis, "seed_effective_from")
@@ -656,20 +751,24 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 			basis = append(basis, "seed_expiring_marker")
 		}
 	}
-	if h := strings.TrimSpace(in.Horizon); h != "" {
+	if h := normCoord(in.Horizon); h != "" {
 		t.RoughHorizon = h
 		basis = append(basis, "horizon_rough:"+h)
 	}
 	if in.TodoEnd != nil {
-		t.TodoEnd = &TodoEndRef{
-			TodoID:     strings.TrimSpace(in.TodoEnd.TodoID),
-			ResolvedAt: strings.TrimSpace(in.TodoEnd.ResolvedAt),
+		todoID := strings.TrimSpace(in.TodoEnd.TodoID)
+		resolvedAt := strings.TrimSpace(in.TodoEnd.ResolvedAt)
+		if todoID != "" || resolvedAt != "" {
+			t.TodoEnd = &TodoEndRef{
+				TodoID:     todoID,
+				ResolvedAt: resolvedAt,
+			}
+			hasBound = true
+			basis = append(basis, "todo_end_reference")
 		}
-		hasBound = true
-		basis = append(basis, "todo_end_reference")
 	}
 
-	if strings.TrimSpace(eff.F) == "" && strings.TrimSpace(eff.T) == "" {
+	if eff.F == "" && eff.T == "" {
 		t.Vt = nil
 	} else {
 		// Keep the supplied precision (possibly empty); settle.Valid derives
@@ -677,12 +776,14 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 		t.Vt = eff
 	}
 
+	if in.TimeUnlimitedStated {
+		basis = append(basis, "direct_user_long_term")
+	}
 	switch {
 	case hasBound:
 		t.Value = TriLimited
 	case in.TimeUnlimitedStated:
 		t.Value = TriUnlimited
-		basis = append(basis, "direct_user_long_term")
 	default:
 		t.Value = TriUnstated
 	}
@@ -739,54 +840,92 @@ func evidencePlace(ev entry.Evidence) Place {
 	}
 }
 
-// evidenceUsedPlace projects one evidence row onto the growth/citation place
-// set (ruling M4①):
+// evidenceOriginPlace projects one evidence row onto the growth/citation place
+// set and reports whether the row is a true main-conversation origin (ruling R4①):
 //
 //   - an explicit main-conversation origin (S1 + direct_human + unstamped or
-//     configured main space + no workspace) projects to the system top root,
-//     so it can evidence the main occasion and wrap same-system projects;
-//   - a row carrying a space/project stamp projects to that location anchor
-//     (the exact unit ref stays in Citation coordinates);
-//   - any other unlocated row (S3/S5/S8/S11 without space/workspace) keeps
-//     its unit ref as the task coordinate so it never masquerades as the
-//     system root and cannot silently suppress citations across the system.
-func evidenceUsedPlace(ev entry.Evidence, mainNames map[string]bool) Place {
+//     configured main space + no workspace) returns (Place{System: sys}, true);
+//   - a row carrying a space/project stamp returns that location anchor with
+//     isMain=false;
+//   - any other unlocated row (S3/S5/S8/S11 or non-main S1 without
+//     space/workspace) keeps its unit ref as Task when present, or returns a
+//     bare system place with isMain=false so it never masquerades as the main
+//     root and never suppresses citations.
+func evidenceOriginPlace(ev entry.Evidence, mainNames map[string]bool) (Place, bool) {
 	sys := SystemOfSource(ev.Source, ev.Ref)
+	if isMainConversationEvidence(ev, mainNames) {
+		return Place{System: sys}, true
+	}
 	space := strings.TrimSpace(ev.Space)
 	project := strings.TrimSpace(ev.Workspace)
-	if isMainConversationEvidence(ev, mainNames) {
-		if normCoord(space) == defaultMainSpace {
-			space = ""
-		}
-		return Place{System: sys}
-	}
 	if space == "" && project == "" {
-		return Place{System: sys, Task: strings.TrimSpace(ev.Ref)}
+		return Place{System: sys, Task: strings.TrimSpace(ev.Ref)}, false
 	}
-	return Place{System: sys, Space: space, Project: project}
+	return Place{System: sys, Space: space, Project: project}, false
+}
+
+// citationCanonKey builds the case-folded deduplication key for a Citation.
+func citationCanonKey(c Citation) string {
+	return strings.Join([]string{
+		normCoord(c.System),
+		placeKey(c.Place),
+		strings.TrimSpace(c.Day),
+		normCoord(c.Source),
+		normCoord(c.Ref),
+		strconv.Itoa(c.N),
+	}, "\x1f")
+}
+
+// citationDisplayLess gives an order-independent choice among casing variants
+// that share the same canonical citation key.
+func citationDisplayLess(a, b Citation) bool {
+	if a.Day != b.Day {
+		return a.Day < b.Day
+	}
+	if a.System != b.System {
+		return a.System < b.System
+	}
+	if a.Source != b.Source {
+		return a.Source < b.Source
+	}
+	if a.Ref != b.Ref {
+		return a.Ref < b.Ref
+	}
+	if a.N != b.N {
+		return a.N < b.N
+	}
+	return placeDisplayLess(a.Place, b.Place)
 }
 
 // buildCitations returns the deduplicated, deterministically ordered
-// citation coordinates of the evidence rows plus optional extra origins (the
-// seed citation).
+// citation coordinates of the evidence rows plus extra origins (uncovered
+// seed origins and active "applies here too" correction places).
 func buildCitations(evs []entry.Evidence, extra ...Citation) []Citation {
 	out := make([]Citation, 0, len(evs)+len(extra))
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	add := func(c Citation) {
-		key := strings.Join([]string{c.Source, c.Ref, c.Day, strconv.Itoa(c.N)}, "\x1f")
-		if seen[key] {
+		c.System = normCoord(c.System)
+		c.Place = cleanPlace(c.Place)
+		c.Day = strings.TrimSpace(c.Day)
+		c.Source = strings.TrimSpace(c.Source)
+		c.Ref = strings.TrimSpace(c.Ref)
+		key := citationCanonKey(c)
+		if idx, ok := seen[key]; ok {
+			if citationDisplayLess(c, out[idx]) {
+				out[idx] = c
+			}
 			return
 		}
-		seen[key] = true
+		seen[key] = len(out)
 		out = append(out, c)
 	}
 	for _, ev := range evs {
 		add(Citation{
-			System: strings.TrimSpace(SystemOfSource(ev.Source, ev.Ref)),
+			System: SystemOfSource(ev.Source, ev.Ref),
 			Place:  evidencePlace(ev),
-			Day:    strings.TrimSpace(ev.Day),
-			Source: strings.TrimSpace(ev.Source),
-			Ref:    strings.TrimSpace(ev.Ref),
+			Day:    ev.Day,
+			Source: ev.Source,
+			Ref:    ev.Ref,
 			N:      ev.N,
 		})
 	}
@@ -797,15 +936,33 @@ func buildCitations(evs []entry.Evidence, extra ...Citation) []Citation {
 		if out[i].Day != out[j].Day {
 			return out[i].Day < out[j].Day
 		}
-		if out[i].Source != out[j].Source {
-			return out[i].Source < out[j].Source
+		if out[i].System != out[j].System {
+			return out[i].System < out[j].System
 		}
-		if out[i].Ref != out[j].Ref {
-			return out[i].Ref < out[j].Ref
+		if ki, kj := placeKey(out[i].Place), placeKey(out[j].Place); ki != kj {
+			return ki < kj
 		}
-		return out[i].N < out[j].N
+		if si, sj := normCoord(out[i].Source), normCoord(out[j].Source); si != sj {
+			return si < sj
+		}
+		if ri, rj := normCoord(out[i].Ref), normCoord(out[j].Ref); ri != rj {
+			return ri < rj
+		}
+		if out[i].N != out[j].N {
+			return out[i].N < out[j].N
+		}
+		return citationDisplayLess(out[i], out[j])
 	})
 	return out
+}
+
+func citationsHaveEmptySystem(cs []Citation) bool {
+	for _, c := range cs {
+		if normCoord(c.System) == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // normCoord is the fingerprint-grade normalization for place/role coordinates:
@@ -850,6 +1007,7 @@ func dedupPlaces(ps []Place) []Place {
 		if placeEmpty(p) {
 			continue
 		}
+		p = cleanPlace(p)
 		k := placeKey(p)
 		if idx, ok := seen[k]; ok {
 			if placeDisplayLess(p, out[idx]) {
@@ -870,15 +1028,6 @@ func placeSetHasEmptySystem(sets ...[]Place) bool {
 			if normCoord(p.System) == "" {
 				return true
 			}
-		}
-	}
-	return false
-}
-
-func placeHasConcreteCoordinate(ps []Place) bool {
-	for _, p := range ps {
-		if normCoord(p.Space) != "" || normCoord(p.Project) != "" || normCoord(p.Task) != "" {
-			return true
 		}
 	}
 	return false

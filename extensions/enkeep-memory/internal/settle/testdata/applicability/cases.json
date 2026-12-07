@@ -252,7 +252,7 @@
       },
       "sessions": [
         { "name": "b-no-note-after-widen", "facts": { "place": { "system": "persona", "project": "project-beta" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": false },
-        { "name": "c-still-cites-a", "facts": { "place": { "system": "persona", "project": "project-gamma" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "project-alpha" }
+        { "name": "c-cites-both-a-and-b", "facts": { "place": { "system": "persona", "project": "project-gamma" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains_all": [ "project-alpha", "project-beta" ] }
       ]
     },
     {
@@ -271,7 +271,8 @@
         "place_value": "unstated"
       },
       "sessions": [
-        { "name": "b-cites-a-after-revoke", "facts": { "place": { "system": "persona", "project": "project-beta" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "project-alpha" }
+        { "name": "b-cites-a-after-revoke", "facts": { "place": { "system": "persona", "project": "project-beta" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "project-alpha", "want_note_not_contains": [ "project-beta" ] },
+        { "name": "c-cites-a-only-after-revoke", "facts": { "place": { "system": "persona", "project": "project-gamma" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "project-alpha", "want_note_not_contains": [ "project-beta" ] }
       ]
     },
     {
@@ -372,7 +373,92 @@
       "input": {},
       "want": { "place_value": "unstated", "actor_value": "unstated", "time_value": "unstated" },
       "sessions": [
-        { "name": "empty-session", "facts": { "now": "2026-12-06" }, "want_shown": true }
+        { "name": "empty-session", "facts": { "now": "2026-12-06" }, "want_shown": true, "want_place_unverified": true }
+      ]
+    },
+    {
+      "id": "C24-coarse-session-rejects-foreign-constraint",
+      "input": {
+        "id": "c24",
+        "scopes": [ { "kind": "project", "name": "old-ws" } ],
+        "evidence": [
+          { "source": "legacy-archive", "ref": "archive/c24", "day": "2026-11-10", "workspace": "old-ws" }
+        ]
+      },
+      "want": { "place_value": "limited", "place_limited": [ { "system": "legacy-archive", "project": "old-ws" } ] },
+      "sessions": [
+        { "name": "coarse-persona-hidden", "facts": { "place": { "system": "persona" }, "actor": "background", "now": "2026-12-06" }, "want_shown": false, "want_reason": "place_mismatch" }
+      ]
+    },
+    {
+      "id": "C25-space-exclusion-does-not-hide-omitting-project",
+      "input": {
+        "id": "c25",
+        "corrections": [
+          { "id": "n1", "at": "2026-12-06", "type": "not_applicable_here", "dimension": "place", "place": { "system": "persona", "space": "life" } }
+        ]
+      },
+      "want": { "place_value": "unstated", "place_not_applicable": [ { "system": "persona", "space": "life" } ] },
+      "sessions": [
+        { "name": "alpha-omits-space-unverified", "facts": { "place": { "system": "persona", "project": "project-alpha" }, "now": "2026-12-06" }, "want_shown": true, "want_place_unverified": true },
+        { "name": "work-alpha-verified", "facts": { "place": { "system": "persona", "space": "work", "project": "project-alpha" }, "now": "2026-12-06" }, "want_shown": true, "want_place_unverified": false },
+        { "name": "life-alpha-excluded", "facts": { "place": { "system": "persona", "space": "life", "project": "project-alpha" }, "now": "2026-12-06" }, "want_shown": false, "want_reason": "place_corrected" }
+      ]
+    },
+    {
+      "id": "C26-pure-correction-widen-cites",
+      "input": {
+        "id": "c26",
+        "corrections": [
+          { "id": "w1", "at": "2026-12-06", "type": "applies_here_too", "dimension": "place", "place": { "system": "persona", "project": "project-alpha" } }
+        ]
+      },
+      "want": { "place_value": "unstated" },
+      "sessions": [
+        { "name": "alpha-evidenced-here", "facts": { "place": { "system": "persona", "project": "project-alpha" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": false },
+        { "name": "beta-cites-alpha", "facts": { "place": { "system": "persona", "project": "project-beta" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "project-alpha" }
+      ]
+    },
+    {
+      "id": "C27-global-narrow-clears-prior-widen",
+      "input": {
+        "id": "c27",
+        "corrections": [
+          { "id": "h1", "at": "2026-12-06", "type": "applies_here_too", "dimension": "place", "place": { "system": "persona", "project": "project-beta" } },
+          { "id": "n1", "at": "2026-12-06", "type": "not_applicable_here", "dimension": "place", "all": true }
+        ]
+      },
+      "want": { "place_value": "unstated", "place_limited": [] },
+      "sessions": [
+        { "name": "beta-hidden-after-global-narrow", "facts": { "place": { "system": "persona", "project": "project-beta" }, "now": "2026-12-06" }, "want_shown": false, "want_reason": "place_corrected" }
+      ]
+    },
+    {
+      "id": "C28-unlocated-evidence-and-seed-do-not-suppress-citation",
+      "input": {
+        "id": "c28",
+        "seed": { "source": "persona", "id": "r1", "kind": "rule", "confirmed": "2026-11-10", "imported": "2026-11-30T00:00:00Z", "text": "Synthetic persona seed." },
+        "evidence": [
+          { "source": "S1", "ref": "chats/c28", "day": "2026-12-01", "workspace": "project-alpha" }
+        ]
+      },
+      "want": { "place_value": "unstated" },
+      "sessions": [
+        { "name": "beta-still-cites-alpha", "facts": { "place": { "system": "persona", "project": "project-beta" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "project-alpha" }
+      ]
+    },
+    {
+      "id": "C29-coarse-and-empty-actor-unverified-on-exclusions",
+      "input": {
+        "id": "c29",
+        "corrections": [
+          { "id": "np1", "at": "2026-12-06", "type": "not_applicable_here", "dimension": "place", "place": { "system": "persona", "project": "project-beta" } },
+          { "id": "na1", "at": "2026-12-06", "type": "not_applicable_here", "dimension": "actor", "actor": "worker" }
+        ]
+      },
+      "want": { "place_value": "unstated", "actor_value": "unstated" },
+      "sessions": [
+        { "name": "coarse-and-empty-actor-both-unverified", "facts": { "place": { "system": "persona" }, "now": "2026-12-06" }, "want_shown": true, "want_place_unverified": true, "want_actor_unverified": true }
       ]
     }
   ]
