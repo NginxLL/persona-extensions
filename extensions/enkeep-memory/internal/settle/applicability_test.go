@@ -27,21 +27,24 @@ type applicabilityCase struct {
 }
 
 type applicabilityCaseWant struct {
-	PlaceValue         TriState   `json:"place_value"`
-	ActorValue         TriState   `json:"actor_value"`
-	PlaceLimited       []Place    `json:"place_limited"`
-	PlaceNotApplicable []Place    `json:"place_not_applicable"`
+	PlaceValue         TriState    `json:"place_value"`
+	ActorValue         TriState    `json:"actor_value"`
+	TimeValue          TriState    `json:"time_value"`
+	PlaceLimited       []Place     `json:"place_limited"`
+	PlaceNotApplicable []Place     `json:"place_not_applicable"`
 	ActorLimited       []ActorRole `json:"actor_limited"`
 	ActorSeen          []ActorRole `json:"actor_seen"`
 }
 
 type applicabilitySessionExpect struct {
-	Name             string       `json:"name"`
-	Facts            SessionFacts `json:"facts"`
-	WantShown        bool         `json:"want_shown"`
-	WantReason       HideReason   `json:"want_reason"`
-	WantCite         *bool        `json:"want_cite"`
-	WantNoteContains string       `json:"want_note_contains"`
+	Name                string       `json:"name"`
+	Facts               SessionFacts `json:"facts"`
+	WantShown           bool         `json:"want_shown"`
+	WantReason          HideReason   `json:"want_reason"`
+	WantCite            *bool        `json:"want_cite"`
+	WantNoteContains    string       `json:"want_note_contains"`
+	WantPlaceUnverified *bool       `json:"want_place_unverified"`
+	WantActorUnverified *bool       `json:"want_actor_unverified"`
 }
 
 func loadApplicabilityCases(t *testing.T) []applicabilityCase {
@@ -74,16 +77,19 @@ func TestApplicabilityGoldenTable(t *testing.T) {
 			if tc.Want.ActorValue != "" && app.Actor.Value != tc.Want.ActorValue {
 				t.Errorf("actor value = %q, want %q", app.Actor.Value, tc.Want.ActorValue)
 			}
-			if len(tc.Want.PlaceLimited) > 0 && !reflect.DeepEqual(app.Place.LimitedTo, tc.Want.PlaceLimited) {
+			if tc.Want.TimeValue != "" && app.Time.Value != tc.Want.TimeValue {
+				t.Errorf("time value = %q, want %q (basis=%v)", app.Time.Value, tc.Want.TimeValue, app.Time.Basis)
+			}
+			if tc.Want.PlaceLimited != nil && !reflect.DeepEqual(app.Place.LimitedTo, tc.Want.PlaceLimited) {
 				t.Errorf("place limited = %+v, want %+v", app.Place.LimitedTo, tc.Want.PlaceLimited)
 			}
 			if tc.Want.PlaceNotApplicable != nil && !reflect.DeepEqual(app.Place.NotApplicableAt, tc.Want.PlaceNotApplicable) {
 				t.Errorf("place not_applicable = %+v, want %+v", app.Place.NotApplicableAt, tc.Want.PlaceNotApplicable)
 			}
-			if len(tc.Want.ActorLimited) > 0 && !reflect.DeepEqual(app.Actor.LimitedTo, tc.Want.ActorLimited) {
+			if tc.Want.ActorLimited != nil && !reflect.DeepEqual(app.Actor.LimitedTo, tc.Want.ActorLimited) {
 				t.Errorf("actor limited = %+v, want %+v", app.Actor.LimitedTo, tc.Want.ActorLimited)
 			}
-			if len(tc.Want.ActorSeen) > 0 && !reflect.DeepEqual(app.Actor.SeenAt, tc.Want.ActorSeen) {
+			if tc.Want.ActorSeen != nil && !reflect.DeepEqual(app.Actor.SeenAt, tc.Want.ActorSeen) {
 				t.Errorf("actor seen = %+v, want %+v", app.Actor.SeenAt, tc.Want.ActorSeen)
 			}
 
@@ -102,6 +108,12 @@ func TestApplicabilityGoldenTable(t *testing.T) {
 					}
 					if se.WantNoteContains != "" && !strings.Contains(got.CitationNote, se.WantNoteContains) {
 						t.Errorf("citation note %q does not contain %q", got.CitationNote, se.WantNoteContains)
+					}
+					if se.WantPlaceUnverified != nil && got.PlaceUnverified != *se.WantPlaceUnverified {
+						t.Errorf("place_unverified = %v, want %v", got.PlaceUnverified, *se.WantPlaceUnverified)
+					}
+					if se.WantActorUnverified != nil && got.ActorUnverified != *se.WantActorUnverified {
+						t.Errorf("actor_unverified = %v, want %v", got.ActorUnverified, *se.WantActorUnverified)
 					}
 					// Every Match result must marshal deterministically.
 					if _, err := json.Marshal(got); err != nil {
@@ -463,8 +475,8 @@ func TestOldStateFixtureLoadsAndStable(t *testing.T) {
 	if app1.Place.Value != TriUnstated {
 		t.Errorf("legacy default global value = %q, want unstated", app1.Place.Value)
 	}
-	if !containsPlaceWithSystem(app1.Place.UsedAt, "seed:legacy-archive") {
-		t.Errorf("UsedAt = %+v, want seed:legacy-archive origin", app1.Place.UsedAt)
+	if !containsPlaceWithSystem(app1.Place.UsedAt, "legacy-archive") {
+		t.Errorf("UsedAt = %+v, want legacy-archive origin", app1.Place.UsedAt)
 	}
 	main := SessionFacts{Place: Place{System: SystemPersona}, MainConversation: true, Actor: ActorMain, Now: "2026-12-06"}
 	got := Match(app1, main)
@@ -567,11 +579,15 @@ func TestSystemOfSourceTable(t *testing.T) {
 		{entry.SrcLedger, "ledger/x", SystemPersona},
 		{"S13", "chats/x", SystemPersona},
 		{"s1", "chats/x", SystemPersona},
-		{"seed", "seed/legacy-archive/rule-1", "seed:legacy-archive"},
-		{"", "seed/other-archive/rule-2", "seed:other-archive"},
+		{"seed", "seed/legacy-archive/rule-1", "legacy-archive"},
+		{"", "seed/other-archive/rule-2", "other-archive"},
+		{"seed", "seed/Enk-Archive/rule-3", "enk-archive"},
 		{"legacy-archive", "archive/x", "legacy-archive"},
+		{"Legacy-Archive", "archive/x", "legacy-archive"},
 		{"", "chats/synth-x", SystemPersona},
+		{"", "Chats/synth-y", SystemPersona},
 		{"", "archive/old-x", "ref:archive"},
+		{"", "Archive/old-y", "ref:archive"},
 		{"", "", ""},
 	}
 	for _, tc := range cases {
@@ -728,8 +744,8 @@ func TestCitationTailBySessionLine(t *testing.T) {
 		t.Errorf("⑤ B citation note %q missing legacy-platform", gotLegacy.CitationNote)
 	}
 	gotLegacyMain := Match(appLegacy, mainSess)
-	if !gotLegacyMain.Cite || !strings.Contains(gotLegacyMain.CitationNote, "legacy-platform") {
-		t.Errorf("⑤ legacy vs main: cite=%v note=%q", gotLegacyMain.Cite, gotLegacyMain.CitationNote)
+	if !gotLegacyMain.Shown || !gotLegacyMain.Cite || !strings.Contains(gotLegacyMain.CitationNote, "legacy-platform") {
+		t.Errorf("⑤ legacy vs main: shown=%v cite=%v note=%q reason=%q", gotLegacyMain.Shown, gotLegacyMain.Cite, gotLegacyMain.CitationNote, gotLegacyMain.Reason)
 	}
 
 	// ⑥ "Applies here too" at B grows UsedAt: B loses the note, C keeps it;
