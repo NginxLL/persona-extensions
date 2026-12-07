@@ -185,6 +185,94 @@
         { "name": "main-session", "facts": { "place": { "system": "persona" }, "main_conversation": true, "actor": "main", "now": "2026-12-06" }, "want_shown": false, "want_reason": "actor_mismatch" },
         { "name": "background-session", "facts": { "place": { "system": "persona" }, "actor": "background", "now": "2026-12-06" }, "want_shown": false, "want_reason": "actor_mismatch" }
       ]
+    },
+    {
+      "id": "C11-citation-here-evidenced-at-a",
+      "input": {
+        "id": "c11",
+        "evidence": [
+          { "source": "S1", "ref": "chats/synth-c11-a", "day": "2026-12-01", "who": "self", "role": "user", "workspace": "project-alpha" }
+        ]
+      },
+      "want": {
+        "place_value": "unstated"
+      },
+      "sessions": [
+        { "name": "a-project-no-note", "facts": { "place": { "system": "persona", "project": "project-alpha" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": false },
+        { "name": "a-task-no-note", "facts": { "place": { "system": "persona", "project": "project-alpha", "task": "chats/synth-c11-task" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": false },
+        { "name": "b-project-cites-a", "facts": { "place": { "system": "persona", "project": "project-beta" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "project-alpha" },
+        { "name": "main-cites-a", "facts": { "place": { "system": "persona" }, "main_conversation": true, "actor": "main", "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "project-alpha" }
+      ]
+    },
+    {
+      "id": "C12-citation-here-evidenced-at-main",
+      "input": {
+        "id": "c12",
+        "evidence": [
+          { "source": "S1", "ref": "chats/synth-c12-main", "day": "2026-11-20", "who": "self", "role": "user", "session_class": "direct_human" }
+        ]
+      },
+      "want": {
+        "place_value": "unstated"
+      },
+      "sessions": [
+        { "name": "project-alpha-no-note", "facts": { "place": { "system": "persona", "project": "project-alpha" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": false },
+        { "name": "project-beta-no-note", "facts": { "place": { "system": "persona", "project": "project-beta" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": false }
+      ]
+    },
+    {
+      "id": "C13-citation-cross-system",
+      "input": {
+        "id": "c13",
+        "evidence": [
+          { "source": "legacy-platform", "ref": "archive/c13-x", "day": "2026-11-10" }
+        ]
+      },
+      "want": {
+        "place_value": "unstated"
+      },
+      "sessions": [
+        { "name": "persona-project-cites-legacy", "facts": { "place": { "system": "persona", "project": "project-beta" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "legacy-platform" },
+        { "name": "persona-main-cites-legacy", "facts": { "place": { "system": "persona" }, "main_conversation": true, "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "legacy-platform" }
+      ]
+    },
+    {
+      "id": "C14-citation-widen-at-b",
+      "input": {
+        "id": "c14",
+        "evidence": [
+          { "source": "S1", "ref": "chats/synth-c14-a", "day": "2026-12-01", "who": "self", "role": "user", "workspace": "project-alpha" }
+        ],
+        "corrections": [
+          { "id": "w1", "at": "2026-12-06", "type": "applies_here_too", "place": { "system": "persona", "project": "project-beta" } }
+        ]
+      },
+      "want": {
+        "place_value": "unstated"
+      },
+      "sessions": [
+        { "name": "b-no-note-after-widen", "facts": { "place": { "system": "persona", "project": "project-beta" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": false },
+        { "name": "c-still-cites-a", "facts": { "place": { "system": "persona", "project": "project-gamma" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "project-alpha" }
+      ]
+    },
+    {
+      "id": "C15-citation-widen-revoked",
+      "input": {
+        "id": "c15",
+        "evidence": [
+          { "source": "S1", "ref": "chats/synth-c15-a", "day": "2026-12-01", "who": "self", "role": "user", "workspace": "project-alpha" }
+        ],
+        "corrections": [
+          { "id": "w1", "at": "2026-12-06", "type": "applies_here_too", "place": { "system": "persona", "project": "project-beta" } },
+          { "id": "w2", "at": "2026-12-07", "type": "revoke_applicability", "revokes": "w1" }
+        ]
+      },
+      "want": {
+        "place_value": "unstated"
+      },
+      "sessions": [
+        { "name": "b-cites-a-after-revoke", "facts": { "place": { "system": "persona", "project": "project-beta" }, "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "project-alpha" }
+      ]
     }
   ]
 }

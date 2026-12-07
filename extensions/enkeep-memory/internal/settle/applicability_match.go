@@ -57,18 +57,34 @@ const (
 	HideExpired HideReason = "expired"
 )
 
+// CiteReason values explain the citation-tail decision for a shown result.
+const (
+	// CiteReasonEvidencedHere means the unstated-reach entry has a UsedAt
+	// place on the current session's line at the session position or above
+	// it, so the line already carries the locality evidence and no tail
+	// source note is appended.
+	CiteReasonEvidencedHere = "evidenced_here"
+	// CiteReasonUnstatedOrigin means the reach was never stated and no
+	// UsedAt place wraps the current session; the deterministic source note
+	// is returned in CitationNote.
+	CiteReasonUnstatedOrigin = "unstated_origin"
+)
+
 // MatchResult is the pure matching outcome for one entry against one session.
 // When Shown is false Reason carries the fixed-precedence exclusion cause and
 // Detail a deterministic English explanation for audits/tests. When Shown is
-// true Cite says whether the assembly line must append the provenance tail
-// (mandated for the unstated-reach case) and CitationNote is the deterministic
-// rendering of Citations; Citations are always returned for the assembly layer
-// to render localized provenance itself.
+// true Cite says whether the assembly line must append the provenance tail:
+// for an unstated place reach the decision is per session - a UsedAt place on
+// the same line at the session position or an ancestor suppresses the note
+// (CiteReason=evidenced_here); otherwise CitationNote renders the structured
+// Citations and CiteReason=unstated_origin. Citations are always returned for
+// the assembly layer to render localized provenance itself.
 type MatchResult struct {
 	Shown        bool       `json:"shown"`
 	Reason       HideReason `json:"reason,omitempty"`
 	Detail       string     `json:"detail,omitempty"`
 	Cite         bool       `json:"cite"`
+	CiteReason   string     `json:"cite_reason,omitempty"`
 	CitationNote string     `json:"citation_note,omitempty"`
 	Citations    []Citation `json:"citations"`
 }
@@ -88,8 +104,10 @@ type MatchResult struct {
 //   - the time interval uses the locked half-open Valid primitive; a resolved
 //     to-do close date is an exclusive end; an unresolved to-do reference
 //     does not expire;
-//   - an unstated dimension never excludes; an unstated place additionally
-//     yields the line-tail citation.
+//   - an unstated dimension never excludes; for an unstated place the
+//     line-tail citation is decided per session: suppressed when a UsedAt
+//     place wraps the current session on the same line (evidenced here),
+//     otherwise the deterministic provenance note is returned.
 //
 // The first failed dimension in the fixed order place-correction,
 // place-constraint, actor-correction, actor-constraint, time is reported.
@@ -143,13 +161,52 @@ func Match(a Applicability, f SessionFacts) MatchResult {
 		return hiddenResult(r, HideExpired, why)
 	}
 
-	// Design 3.4: when the place reach was never stated, the line carries the
-	// complete condition and a tail note saying where the entry came from.
+	// Citation tail for the unstated place reach is decided per current
+	// session (supervisor ruling on the E1 review): if the UsedAt set has a
+	// place on the same line that sits at the current session's position or
+	// above it (the rule was said/used here or at a place wrapping here),
+	// the locality is already evidenced and no tail note is written. The
+	// main conversation is the top occasion: a project-level evidence node
+	// sits below it and does not wrap it, while a top-root evidence origin
+	// wraps every same-system project session. Otherwise the deterministic
+	// source note is returned. Structured Citations are always available.
 	if a.Place.Value == TriUnstated && len(a.Citations) > 0 {
-		r.Cite = true
-		r.CitationNote = RenderCitationNote(a.Citations)
+		if citationEvidencedHere(a.Place.UsedAt, f) {
+			r.Cite = false
+			r.CiteReason = CiteReasonEvidencedHere
+			r.CitationNote = ""
+		} else {
+			r.Cite = true
+			r.CiteReason = CiteReasonUnstatedOrigin
+			r.CitationNote = RenderCitationNote(a.Citations)
+		}
 	}
 	return r
+}
+
+// citationEvidencedHere reports whether any UsedAt place U is on the current
+// session's line and located at the session position or an ancestor of it
+// (U wraps the current place). The check is directional: a narrower evidence
+// node (e.g. a project named below the main dialogue) never wraps a broader
+// session. The main conversation is handled as the top root of its system
+// line: only a root-level UsedAt node (system coordinate only) evidences it.
+func citationEvidencedHere(used []Place, f SessionFacts) bool {
+	s := f.Place
+	for _, u := range used {
+		if !sameLine(u, s) {
+			continue
+		}
+		if f.MainConversation {
+			if normCoord(u.Space) == "" && normCoord(u.Project) == "" && normCoord(u.Task) == "" {
+				return true
+			}
+			continue
+		}
+		if ancestorOrEqual(u, s) {
+			return true
+		}
+	}
+	return false
 }
 
 func hiddenResult(r MatchResult, reason HideReason, detail string) MatchResult {

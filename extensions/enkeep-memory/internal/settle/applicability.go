@@ -420,9 +420,12 @@ func computePlace(in ApplicabilityInput, corr correctionState) PlaceApplicabilit
 	// Every evidence origin is a "said/used at" place. Provenance is evidence
 	// about where the line was spoken, never a default scope (design 3.3:
 	// the sentence not stating a bound stays unstated; the source does not
-	// substitute for the condition).
+	// substitute for the condition). The growth set carries the stamped
+	// location anchor (system/space/project); the exact unit ref stays in
+	// Citation.Ref and in task-level LimitedTo anchors, so the per-session
+	// citation-here rule compares places at the named granularity.
 	for _, ev := range in.Evidence {
-		used = append(used, evidencePlace(ev))
+		used = append(used, evidenceUsedPlace(ev))
 	}
 	used = append(used, corr.placeWiden...)
 
@@ -652,14 +655,29 @@ func ApplicabilityFromEntry(e *entry.Entry, legacyDefaultGlobal bool, correction
 	return in
 }
 
-// evidencePlace projects one evidence row onto the place line. The task/session
-// coordinate is the unit ref itself (e.g. "chats/<id>", "agents/<id>").
+// evidencePlace projects one evidence row onto the full place line including
+// the unit coordinate as the task/session level. The task/session coordinate
+// is the unit ref itself (e.g. "chats/<id>", "agents/<id>"). It is used for
+// citation coordinates and task-level binding nodes (ReachOneOff).
 func evidencePlace(ev entry.Evidence) Place {
 	return Place{
 		System:  SystemOfSource(ev.Source, ev.Ref),
 		Space:   strings.TrimSpace(ev.Space),
 		Project: strings.TrimSpace(ev.Workspace),
 		Task:    strings.TrimSpace(ev.Ref),
+	}
+}
+
+// evidenceUsedPlace projects one evidence row onto the growth/citation place
+// set at the granularity of the location stamped on the row: the system
+// classified from the source prefix, the space slug and the project/workspace
+// name. The unit ref is the exact utterance coordinate and is kept on
+// Citation rather than as a task-level member of the UsedAt set.
+func evidenceUsedPlace(ev entry.Evidence) Place {
+	return Place{
+		System:  SystemOfSource(ev.Source, ev.Ref),
+		Space:   strings.TrimSpace(ev.Space),
+		Project: strings.TrimSpace(ev.Workspace),
 	}
 }
 

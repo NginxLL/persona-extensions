@@ -621,3 +621,148 @@ func containsPlaceWithSystem(set []Place, system string) bool {
 	}
 	return false
 }
+
+// TestCitationTailBySessionLine pins the supervisor ruling on the E1 review:
+// for an unstated place reach the line-tail citation is decided per current
+// session against the UsedAt set. The six synthetic geometries from the
+// ruling are pinned:
+//
+//	① evidence at project A; session at A or a task under A -> no note;
+//	② same evidence; session at project B -> note naming A;
+//	③ same evidence; session in the main conversation -> note naming A
+//	   (A is below main and does not wrap the main occasion);
+//	④ evidence at the main/top origin; session at any same-system project
+//	   -> no note;
+//	⑤ evidence entirely in another system; any current persona session
+//	   -> note naming the foreign system;
+//	⑥ an "applies here too" correction at B suppresses the note in B but
+//	   not in C; revoking that correction restores the B note.
+func TestCitationTailBySessionLine(t *testing.T) {
+	now := "2026-12-06"
+	root := Place{System: SystemPersona}
+
+	atA := ApplicabilityInput{
+		ID: "synth-cite-a",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-cite-a", Day: "2026-12-01",
+			Who: entry.WhoSelf, Role: "user", Workspace: "project-alpha",
+		}},
+	}
+	appA := ComputeApplicability(atA)
+	if appA.Place.Value != TriUnstated {
+		t.Fatalf("setup: place value = %q, want unstated", appA.Place.Value)
+	}
+	if !containsPlace(appA.Place.UsedAt, Place{System: SystemPersona, Project: "project-alpha"}) {
+		t.Fatalf("UsedAt = %+v, want project-alpha anchor", appA.Place.UsedAt)
+	}
+
+	// ① A project session and a task under A: shown, no tail citation.
+	for name, sess := range map[string]SessionFacts{
+		"a-project": {Place: Place{System: SystemPersona, Project: "project-alpha"}, Now: now},
+		"a-task":    {Place: Place{System: SystemPersona, Project: "project-alpha", Task: "chats/synth-cite-a-task"}, Now: now},
+	} {
+		got := Match(appA, sess)
+		if !got.Shown {
+			t.Errorf("① %s: hidden %s %s", name, got.Reason, got.Detail)
+		}
+		if got.Cite {
+			t.Errorf("① %s: cite=true note=%q, want no citation (evidenced here)", name, got.CitationNote)
+		}
+		if got.CiteReason != CiteReasonEvidencedHere {
+			t.Errorf("① %s: cite_reason=%q, want %q", name, got.CiteReason, CiteReasonEvidencedHere)
+		}
+	}
+
+	// ② B project session: shown with the A origin note.
+	bSess := SessionFacts{Place: Place{System: SystemPersona, Project: "project-beta"}, Now: now}
+	gotB := Match(appA, bSess)
+	if !gotB.Shown || !gotB.Cite || gotB.CiteReason != CiteReasonUnstatedOrigin {
+		t.Fatalf("② B: shown=%v cite=%v reason=%q", gotB.Shown, gotB.Cite, gotB.CiteReason)
+	}
+	if !strings.Contains(gotB.CitationNote, "project-alpha") {
+		t.Errorf("② B citation note %q missing project-alpha", gotB.CitationNote)
+	}
+
+	// ③ Main conversation: the A node is below main and does not wrap it.
+	mainSess := SessionFacts{Place: root, MainConversation: true, Actor: ActorMain, Now: now}
+	gotMain := Match(appA, mainSess)
+	if !gotMain.Shown || !gotMain.Cite {
+		t.Fatalf("③ main: shown=%v cite=%v", gotMain.Shown, gotMain.Cite)
+	}
+	if !strings.Contains(gotMain.CitationNote, "project-alpha") {
+		t.Errorf("③ main citation note %q missing project-alpha", gotMain.CitationNote)
+	}
+
+	// ④ Evidence at the main/top origin (no location stamp) wraps every
+	// same-system project session.
+	atMain := ApplicabilityInput{
+		ID: "synth-cite-main",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-main-chat", Day: "2026-11-20",
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+		}},
+	}
+	appMain := ComputeApplicability(atMain)
+	if !containsPlace(appMain.Place.UsedAt, root) {
+		t.Fatalf("main-origin UsedAt = %+v, want root %+v", appMain.Place.UsedAt, root)
+	}
+	for _, proj := range []string{"project-alpha", "project-beta", "project-gamma"} {
+		sess := SessionFacts{Place: Place{System: SystemPersona, Project: proj}, Now: now}
+		got := Match(appMain, sess)
+		if !got.Shown || got.Cite || got.CiteReason != CiteReasonEvidencedHere {
+			t.Errorf("④ project %s: shown=%v cite=%v reason=%q note=%q", proj, got.Shown, got.Cite, got.CiteReason, got.CitationNote)
+		}
+	}
+
+	// ⑤ Evidence entirely in another system: persona sessions cite it.
+	atLegacy := ApplicabilityInput{
+		ID:       "synth-cite-legacy",
+		Evidence: []entry.Evidence{{Source: "legacy-platform", Ref: "archive/cite-x", Day: "2026-11-10"}},
+	}
+	appLegacy := ComputeApplicability(atLegacy)
+	gotLegacy := Match(appLegacy, bSess)
+	if !gotLegacy.Shown || !gotLegacy.Cite {
+		t.Fatalf("⑤ legacy vs B: shown=%v cite=%v", gotLegacy.Shown, gotLegacy.Cite)
+	}
+	if !strings.Contains(gotLegacy.CitationNote, "legacy-platform") {
+		t.Errorf("⑤ B citation note %q missing legacy-platform", gotLegacy.CitationNote)
+	}
+	gotLegacyMain := Match(appLegacy, mainSess)
+	if !gotLegacyMain.Cite || !strings.Contains(gotLegacyMain.CitationNote, "legacy-platform") {
+		t.Errorf("⑤ legacy vs main: cite=%v note=%q", gotLegacyMain.Cite, gotLegacyMain.CitationNote)
+	}
+
+	// ⑥ "Applies here too" at B grows UsedAt: B loses the note, C keeps it;
+	// revoking the widen restores the B note.
+	widenB := atA
+	widenB.Corrections = []ApplicabilityCorrection{{
+		ID: "w1", At: "2026-12-06", Type: ApplicabilityHereToo,
+		Place: &Place{System: SystemPersona, Project: "project-beta"},
+	}}
+	appWiden := ComputeApplicability(widenB)
+	if !containsPlace(appWiden.Place.UsedAt, Place{System: SystemPersona, Project: "project-beta"}) {
+		t.Fatalf("widen UsedAt = %+v, missing B node", appWiden.Place.UsedAt)
+	}
+	gotBW := Match(appWiden, bSess)
+	if !gotBW.Shown || gotBW.Cite || gotBW.CiteReason != CiteReasonEvidencedHere {
+		t.Errorf("⑥ B after widen: shown=%v cite=%v reason=%q", gotBW.Shown, gotBW.Cite, gotBW.CiteReason)
+	}
+	cSess := SessionFacts{Place: Place{System: SystemPersona, Project: "project-gamma"}, Now: now}
+	gotC := Match(appWiden, cSess)
+	if !gotC.Shown || !gotC.Cite || !strings.Contains(gotC.CitationNote, "project-alpha") {
+		t.Errorf("⑥ C after B widen: shown=%v cite=%v note=%q", gotC.Shown, gotC.Cite, gotC.CitationNote)
+	}
+
+	revoked := widenB
+	revoked.Corrections = append(append([]ApplicabilityCorrection{}, widenB.Corrections...), ApplicabilityCorrection{
+		ID: "w2", At: "2026-12-07", Type: ApplicabilityRevoke, Revokes: "w1",
+	})
+	appRevoked := ComputeApplicability(revoked)
+	if containsPlace(appRevoked.Place.UsedAt, Place{System: SystemPersona, Project: "project-beta"}) {
+		t.Fatalf("after revoke UsedAt = %+v still contains B", appRevoked.Place.UsedAt)
+	}
+	gotBR := Match(appRevoked, bSess)
+	if !gotBR.Shown || !gotBR.Cite || gotBR.CiteReason != CiteReasonUnstatedOrigin {
+		t.Errorf("⑥ B after revoke: shown=%v cite=%v reason=%q, want citation restored", gotBR.Shown, gotBR.Cite, gotBR.CiteReason)
+	}
+}
