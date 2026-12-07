@@ -27,7 +27,8 @@ func TestScopeDefaultedAtBirth(t *testing.T) {
 		{"runtime scope is not defaulted", "daily/21", "dsh", false},
 		{"daily/20 empty scope never sets marker", "daily/20", "", false},
 		{"daily/20 always never sets marker", "daily/20", "always", false},
-		{"unknown prompt version never sets marker", "daily/99", "", false},
+		{"future prompt version counts as >= 21", "daily/99", "", true},
+		{"malformed prompt version never sets marker", "daily/unknown", "", false},
 		{"empty prompt never sets marker", "", "", false},
 	}
 	for _, tc := range cases {

@@ -63,10 +63,16 @@ func resolveScopeDefaulted(merged []entry.Scope, parties ...ScopeParty) bool {
 	if !hasGlobalScope(merged) {
 		return false
 	}
+	globalContributors := 0
 	for _, p := range parties {
-		if hasGlobalScope(p.Scopes) && !p.Defaulted {
-			return false
+		if hasGlobalScope(p.Scopes) {
+			globalContributors++
+			if !p.Defaulted {
+				return false // an explicit global contributor (incl. pre-E2 entries)
+			}
 		}
 	}
-	return true
+	// No party contributed a global (defensive: merged/party mismatch) -> do not
+	// claim the default marker without evidence.
+	return globalContributors > 0
 }
