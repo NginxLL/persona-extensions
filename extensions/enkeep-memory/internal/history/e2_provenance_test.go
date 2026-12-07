@@ -23,6 +23,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/provenance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 )
 
@@ -90,26 +91,38 @@ func TestE2RawEntryProvenanceArchiveRoundTrip(t *testing.T) {
 	}
 }
 
-// TestE2ArchiveSystemCodeMirror pins the ref-prefix table against the live
-// curate.unitCode vocabulary (entry.Src* constants).
-func TestE2ArchiveSystemCodeMirror(t *testing.T) {
-	cases := map[string]string{
-		"chats/persona-synth-1": entry.SrcAssistant,
-		"persona-synth-1":       entry.SrcAssistant, // bare id under the chats kind restores the prefix
-		"agents/synth-agent-1":  entry.SrcAgent,
-		"segments/synth-seg-1":  entry.SrcTools,
-		"asks/synth-ask-1":      entry.SrcAsk,
-		"todos/synth-todo-1":    entry.SrcTodo,
-		"about/synth-about":     entry.SrcAbout,
-		"memory/synth-mem":      entry.SrcMemory,
-		"recordings/synth-rec":  entry.SrcRecording,
-		"ledger/synth-ledger":   entry.SrcLedger,
-		"chats/synth-lark-dm":   entry.SrcChat,
-		"synth-bare-chat":       entry.SrcChat,
+// TestE2ProvenanceSystemCodeStrict pins the ONE shared ref-prefix -> source
+// code table (internal/provenance.SystemCodeStrict) used by both channels.
+// Known prefixes map to the entry.Src* codes; bare chat ids normalize under
+// chats (so a bare persona id is S1); empty/blank refs and slashed references
+// with an unknown kind prefix return "" (RE2-2 strict: no guessing).
+func TestE2ProvenanceSystemCodeStrict(t *testing.T) {
+	cases := []struct {
+		ref  string
+		kind string
+		want string
+	}{
+		{"chats/persona-synth-1", "", entry.SrcAssistant},
+		{"persona-synth-1", "", entry.SrcAssistant}, // bare persona chat id
+		{"agents/synth-agent-1", "", entry.SrcAgent},
+		{"segments/synth-seg-1", "", entry.SrcTools},
+		{"chats/synth-seg", "segments", entry.SrcTools}, // meta kind fallback
+		{"asks/synth-ask-1", "", entry.SrcAsk},
+		{"todos/synth-todo-1", "", entry.SrcTodo},
+		{"about/synth-about", "", entry.SrcAbout},
+		{"memory/synth-mem", "", entry.SrcMemory},
+		{"recordings/synth-rec", "", entry.SrcRecording},
+		{"ledger/synth-ledger", "", entry.SrcLedger},
+		{"chats/synth-chat-dm", "", entry.SrcChat},
+		{"synth-bare-chat", "", entry.SrcChat},
+		{"", "", ""},                 // empty reference: unknown, no guess
+		{"   ", "", ""},              // blank reference
+		{"external/synth-x", "", ""}, // unknown prefixed kind: strict empty
+		{"wechat/123", "", ""},       // unknown connector prefix
 	}
-	for chat, want := range cases {
-		if got := archiveSystemCode(chat); got != want {
-			t.Errorf("archiveSystemCode(%q) = %q, want %q", chat, got, want)
+	for _, tc := range cases {
+		if got := provenance.SystemCodeStrict(tc.ref, tc.kind); got != tc.want {
+			t.Errorf("SystemCodeStrict(%q,%q) = %q, want %q", tc.ref, tc.kind, got, tc.want)
 		}
 	}
 }

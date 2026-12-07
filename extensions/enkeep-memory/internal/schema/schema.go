@@ -14,9 +14,12 @@ import (
 const (
 	TriagePrompt = "triage/2"
 	// DailyPrompt daily/21 adds the deterministic `provenance` birth-context block to the
-	// input and the applicability discipline (resolve place-bound deictics to names; an
-	// unstated scope stays empty instead of defaulting to global; "from now on" is time,
-	// not place). daily/20 answers stay readable and replayable (DailyAtLeast).
+	// input and the RE2-5 scope discipline (scope names only places; space names go to the
+	// condition; S-codes never appear in output; unresolved deictics keep the words plus a
+	// fixed language-matched note; time words go to durable/horizon). Scope WRITING keeps
+	// the main behavior (empty scope -> global default); the transitional
+	// entry.ScopeDefaulted marker records that default for daily/21+ answers. daily/20
+	// answers stay readable and replayable with their own version (DailyAtLeast).
 	DailyPrompt  = "daily/21"
 	WeeklyPrompt = "weekly/2"
 	MemoryPrompt = "memory/2"
@@ -134,10 +137,11 @@ type DailyInput struct {
 	Source   string `json:"source,omitempty"`
 	Origin   string `json:"origin,omitempty"`
 	UserWord string `json:"user_word,omitempty"`
-	// Provenance (daily/21) carries where the unit was spoken, from the same
-	// deterministic sources as the evidence stamping. A pointer with omitempty so
-	// callers that do not compute it (e.g. the history contract builder) keep the
-	// exact previous request JSON and the block is absent for old inputs.
+	// Provenance (daily/21) carries where the unit was spoken, derived by the
+	// shared internal/provenance package used by both the live daily lane and the
+	// history lane. A pointer with omitempty: a nil derivation (no identifiable
+	// dimension, or an old input without the block) omits the field, so legacy
+	// request JSON is unchanged and no empty object is persisted.
 	Provenance *Provenance `json:"provenance,omitempty"`
 }
 
@@ -185,7 +189,7 @@ type Observation struct {
 	ReportedBy string         `json:"reported_by,omitempty"`
 	Domain     string         `json:"domain"`              // work | life
 	Sensitive  string         `json:"sensitive,omitempty"` // emotion | finance | health | family, or ""
-	Scope      string         `json:"scope,omitempty"`     // global, or the project, runtime, machine or tool
+	Scope      string         `json:"scope,omitempty"`     // model-stated reach: global, or a project/workspace/runtime/machine/tool name; empty is defaulted to global by scopesOf and recorded on Entry.ScopeDefaulted for daily/21+
 	Durable    bool           `json:"durable,omitempty"`   // the user said it holds from now on ("always", "remember this")
 	// v0.5 optional ledger, authority, guardrail-exemption, and software-spec clues (daily/20).
 	GuardrailExempt bool   `json:"guardrail_exempt,omitempty"`

@@ -362,7 +362,11 @@ func mergeSightingDelta(old, e *entry.Entry, day string, withScopes bool) *entry
 
 	mergeSighting(old, e, day)
 	if withScopes {
-		old.Scopes = unionScopes(old.Scopes, e.Scopes)
+		mergedScopes := unionScopes(old.Scopes, e.Scopes)
+		old.ScopeDefaulted = resolveScopeDefaulted(mergedScopes,
+			ScopeParty{Scopes: old.Scopes, Defaulted: old.ScopeDefaulted},
+			ScopeParty{Scopes: e.Scopes, Defaulted: e.ScopeDefaulted})
+		old.Scopes = mergedScopes
 	}
 
 	p := &entry.EventPatch{Recount: true}
@@ -643,8 +647,10 @@ func recount(s *store.State, e *entry.Entry) {
 	if len(days) > 0 {
 		e.First, e.Last = days[0], days[len(days)-1]
 	}
+	parties := make([]ScopeParty, 0, len(e.Members))
 	for _, id := range e.Members {
 		if m := s.Entries[id]; m != nil {
+			parties = append(parties, ScopeParty{Scopes: m.Scopes, Defaulted: m.ScopeDefaulted})
 			e.Scopes = unionScopes(e.Scopes, m.Scopes)
 			entry.AccumulateObservedProvenance(e, m.Evidence)
 			for _, sc := range m.ObservedSceneTypes {
@@ -659,6 +665,7 @@ func recount(s *store.State, e *entry.Entry) {
 			}
 		}
 	}
+	e.ScopeDefaulted = resolveScopeDefaulted(e.Scopes, parties...)
 	entry.AccumulateObservedProvenance(e, e.Evidence)
 	sort.Strings(e.ObservedSceneTypes)
 	sort.Strings(e.ObservedUserWeeks)
@@ -1525,7 +1532,11 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 		intoPatch.Leverage = sigPatch.Leverage
 		intoPatch.Tagged = sigPatch.Tagged
 	}
-	into.Scopes = unionScopes(into.Scopes, from.Scopes)
+	mergedScopes := unionScopes(into.Scopes, from.Scopes)
+	into.ScopeDefaulted = resolveScopeDefaulted(mergedScopes,
+		ScopeParty{Scopes: into.Scopes, Defaulted: into.ScopeDefaulted},
+		ScopeParty{Scopes: from.Scopes, Defaulted: from.ScopeDefaulted})
+	into.Scopes = mergedScopes
 	if len(into.Members) > 0 {
 		reconcileMemberCategories(s, into)
 	} else {

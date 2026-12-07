@@ -843,7 +843,9 @@ func (c *Curator) afterWrong(a, t *entry.Entry, run *store.Run) {
 		Choice: a.Choice, Rejected: a.Rejected, Why: a.Why, Exception: a.Exception, Object: a.Object, Pitfall: a.Pitfall, Fix: a.Fix,
 		Person: a.Person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
-		Scopes: slices.Clone(a.Scopes), Impact: a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}}, run.ID)
+		Scopes:         slices.Clone(a.Scopes),
+		ScopeDefaulted: resolveScopeDefaulted(a.Scopes, ScopeParty{Scopes: a.Scopes, Defaulted: a.ScopeDefaulted}),
+		Impact:         a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}}, run.ID)
 	if markedWrong(k) || k.Deleted { // the action says word for word what was marked wrong: it stands alone, marked
 		a = c.mutateEntryPtr(a)
 		a.Flags = appendFlag(a.Flags, mark)
@@ -897,7 +899,9 @@ func (c *Curator) newClass(a *entry.Entry, n *consNew, byKey map[string]string, 
 		Exception: strings.TrimSpace(n.Exception), Object: firstNonEmpty(strings.TrimSpace(n.Object), a.Object), Pitfall: a.Pitfall, Fix: a.Fix,
 		Person: person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
-		Scopes: slices.Clone(a.Scopes), Impact: a.Impact, OriginVersion: ConsolidatePrompt}, run.ID)
+		Scopes:         slices.Clone(a.Scopes),
+		ScopeDefaulted: resolveScopeDefaulted(a.Scopes, ScopeParty{Scopes: a.Scopes, Defaulted: a.ScopeDefaulted}),
+		Impact:         a.Impact, OriginVersion: ConsolidatePrompt}, run.ID)
 	c.noteType(a.Facet, typ)
 	if n.Key != "" {
 		byKey[n.Key] = k.ID

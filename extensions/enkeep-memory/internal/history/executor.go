@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/provenance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
@@ -582,7 +583,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			}
 			if aerr := arch.Append(month, RawEntry{
 				Key: archiveKey, Chat: it.Chat, Day: it.Day, At: nowRFCUnit,
-				Step: "daily", Text: raw, Provenance: prov,
+				Step: "daily", Prompt: schema.DailyPrompt, Text: raw, Provenance: prov,
 			}); aerr != nil {
 				oc.Status = "error"
 				oc.Error = "archive raw answer: " + aerr.Error()
@@ -643,7 +644,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		if appendMarker {
 			doneRec := ExtractDoneRecord{
 				Key: oc.Key, Chat: it.Chat, Day: it.Day, Fingerprint: it.Fingerprint,
-				Batch: it.Batch, Mode: string(cfg.Mode), At: nowRFCUnit,
+				Batch: it.Batch, Mode: string(cfg.Mode), Prompt: schema.DailyPrompt, At: nowRFCUnit,
 				Month: month, ArchiveKey: archiveKey, AnswerBytes: len(raw),
 				Observations: p.Observations, NonRealFiltered: p.NonRealFiltered,
 				Entries: len(p.Entries), Slots: len(p.SlotResults),
@@ -787,94 +788,29 @@ func loadArchivedAnswer(store *Store, month, key string) (string, error) {
 	return found, nil
 }
 
-// archiveProvenance builds the E2 birth-context block packed onto one archived
-// raw answer: the same four dimensions and value vocabulary as the live daily
-// lane's curate.unitProvenance (system source code, assistant space,
-// workspace/project, session class). The history engine is a library over
-// injected ports and stays dependency-free of curate by architecture (the same
-// local-mirror convention project.go uses for slot resolution), so the system
-// code mirrors curate.unitCode's ref-prefix table; space/workspace/
-// session_class are read through the production KB adapter's kbsrc.DecodeMeta —
-// the exact decoder behind the live Unit.Meta — including the persisted
-// workspace:/session_class: tags. With a test KB or missing meta the
-// unavailable values stay empty (every field is optional).
+// archiveProvenance resolves the birth-context block for one history unit through
+// the SAME shared derivation as the live daily lane (internal/provenance): the
+// ref-prefix -> system-code table, tag normalization and session-class defaults
+// live in that package, so the history channel keeps no second mapping. The KB
+// metadata is fetched through the injected adapter with the reference split into
+// entity kind/id; with a test KB or missing meta only the identity-derived
+// system is known. The shared Derive returns nil when every dimension is empty,
+// so the archive row and the model input omit the block instead of storing {}.
 func archiveProvenance(ctx context.Context, deps ExecDeps, it QueueItem) *schema.Provenance {
-	p := &schema.Provenance{System: archiveSystemCode(it.Chat)}
+	kind, id := provenance.SplitRef(it.Chat)
+	var m kbsrc.Meta
 	if ad, ok := deps.KB.(*KBSourceAdapter); ok && ad != nil && ad.Src != nil {
-		if detail, err := ad.Src.Get(ctx, "chats", it.Chat); err == nil {
-			m := kbsrc.DecodeMeta(detail)
-			p.Space = m.Space
-			p.Workspace = archiveTagValue(m.Tags, "workspace:")
-			p.SessionClass = archiveTagValue(m.Tags, "session_class:")
+		if detail, err := ad.Src.Get(ctx, kind, id); err == nil {
+			m = kbsrc.DecodeMeta(detail)
 		}
 	}
-	if p.System == "" && p.Space == "" && p.Workspace == "" && p.SessionClass == "" {
-		return nil
-	}
-	return p
-}
-
-// archiveTagValue returns the trimmed value of the first tag carrying prefix.
-func archiveTagValue(tags []string, prefix string) string {
-	for _, t := range tags {
-		if v, ok := strings.CutPrefix(t, prefix); ok {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
-}
-
-// archiveSystemCodeKindPrefixes are the curate unit reference kind prefixes
-// curate.unitCode switches on. The history package mirrors that table locally
-// because it stays dependency-free of curate by architecture.
-var archiveSystemCodeKindPrefixes = []string{
-	"chats/", "agents/", "segments/", "asks/", "todos/", "about/",
-	"memory/", "recordings/", "ledger/",
-}
-
-// archiveSystemCode mirrors curate.unitCode over a queue chat identity.
-// Production queue chat ids are bare KB chat ids (the "chats" kind); inputs
-// that already carry a kind prefix are used as-is. The reference is normalized
-// to the curate-style "<kind>/<id>" form the source-code switch expects.
-// Ordinary connected chats fall through to entry.SrcChat (S8), exactly as in
-// the live lane.
-func archiveSystemCode(chat string) string {
-	// Production queue ids are bare KB chat ids (the "chats" kind); some call
-	// paths and the mirror tests pass an already kind-prefixed reference.
-	// Normalize to the curate-style "<kind>/<id>" reference without double-prefixing.
-	ref := strings.TrimSpace(chat)
-	knownPrefix := false
-	for _, prefix := range archiveSystemCodeKindPrefixes {
-		if strings.HasPrefix(ref, prefix) {
-			knownPrefix = true
-			break
-		}
-	}
-	if ref == "" || !knownPrefix {
-		ref = "chats/" + ref
-	}
-	switch {
-	case strings.HasPrefix(ref, "chats/persona-"):
-		return entry.SrcAssistant
-	case strings.HasPrefix(ref, "agents/"):
-		return entry.SrcAgent
-	case strings.HasPrefix(ref, "segments/"):
-		return entry.SrcTools
-	case strings.HasPrefix(ref, "asks/"):
-		return entry.SrcAsk
-	case strings.HasPrefix(ref, "todos/"):
-		return entry.SrcTodo
-	case strings.HasPrefix(ref, "about/"):
-		return entry.SrcAbout
-	case strings.HasPrefix(ref, "memory/"):
-		return entry.SrcMemory
-	case strings.HasPrefix(ref, "recordings/"):
-		return entry.SrcRecording
-	case strings.HasPrefix(ref, "ledger/"):
-		return entry.SrcLedger
-	default:
-		return entry.SrcChat
-	}
+	return provenance.Derive(provenance.Input{
+		Ref:       it.Chat,
+		Kind:      m.Kind,
+		Space:     m.Space,
+		Workspace: provenance.TagValue(m.Tags, "workspace:"),
+		Tags:      m.Tags,
+	})
 }
 
 // recordMemPeak atomically raises the shared peak-memory counter to miB.

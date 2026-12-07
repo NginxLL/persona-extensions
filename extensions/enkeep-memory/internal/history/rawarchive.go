@@ -26,7 +26,11 @@ type RawEntry struct {
 	Day  string `json:"day"`
 	At   string `json:"at,omitempty"`
 	Step string `json:"step,omitempty"`
-	Text string `json:"text"`
+	// Prompt is the daily contract prompt version that produced this answer
+	// (e.g. "daily/21"). Optional and omitempty: archive rows written before
+	// this field existed decode with an empty Prompt; old lines are never rewritten.
+	Prompt string `json:"prompt,omitempty"`
+	Text   string `json:"text"`
 	// Provenance (E2, daily/21) carries the same birth-context dimensions as the
 	// live extraction input and the evidence stamping: system, space, workspace
 	// and session class. Optional and omitempty: archive rows written before E2

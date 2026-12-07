@@ -376,12 +376,17 @@ func (c *Curator) keepAbstract(a, into *entry.Entry, run *store.Run) *entry.Entr
 		a = into
 	} else {
 		var scopes []entry.Scope
+		parties := make([]ScopeParty, 0, len(a.Members))
 		for _, id := range a.Members {
 			if m := s.Entries[id]; m != nil {
+				parties = append(parties, ScopeParty{Scopes: m.Scopes, Defaulted: m.ScopeDefaulted})
 				scopes = unionScopes(scopes, m.Scopes)
 			}
 		}
 		a.Scopes = scopes
+		// RE2-1: an abstract entry's scope comes from its members, so its
+		// transition marker comes from the same batch of source entries.
+		a.ScopeDefaulted = resolveScopeDefaulted(scopes, parties...)
 		a = c.create(a, run.ID)
 		run.Counts["abstract_new"]++
 	}

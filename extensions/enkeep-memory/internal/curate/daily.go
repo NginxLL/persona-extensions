@@ -618,11 +618,11 @@ func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, ow
 	in := schema.DailyInput{Day: u.Day, Chat: u.Ref, ChatName: u.Meta.Name, Kind: u.Meta.Kind, Owner: owner, Tier: d.Tier,
 		Types: b.Reg.Types, Predicates: b.Reg.List(), Language: lang, Graph: c.Cfg.Graph,
 		Source: unitCode(u), Origin: string(unitOrigin(u.Ref)), UserWord: norm.UserWord(lang)}
-	// E2: tell the model where this unit was spoken, from the SAME deterministic
-	// values entryEvidenceWith stamps on the evidence rows (one caliber). The
-	// block is a pointer so callers without it keep the previous request JSON.
-	prov := unitProvenance(u, c.state())
-	in.Provenance = &prov
+	// E2: tell the model where this unit was spoken, through the shared
+	// internal/provenance derivation used by the history lane too.
+	// unitProvenance returns nil when no birth-context dimension is identifiable,
+	// so the optional block is omitted rather than serialized as {}.
+	in.Provenance = unitProvenance(u, c.state())
 	if in.Kind == "" {
 		in.Kind = strings.TrimSuffix(u.Entity, "s")
 	}
@@ -942,7 +942,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 			}
 			allowFinanceMail := class == store.Fact && slices.Contains(sens, entry.CatFinance) && isFinanceTriagedMail(c.St.S, u, d)
 			if rej == "" {
-				if class == store.Fact && done.Prompt == schema.DailyPrompt && slices.Contains(schema.WorldKinds, it.Kind) &&
+				if class == store.Fact && schema.DailyAtLeast(done.Prompt, 8) && slices.Contains(schema.WorldKinds, it.Kind) &&
 					(tier == "" || tier == triage.TierOwn || tier == triage.TierEngaged) && aboutKnown(k, it.About) {
 					rej = worldGateWithOptions(w, it, ev, k, allowFinanceMail) // a fact about the user's world (5.4)
 				} else {
@@ -984,7 +984,9 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 			id := c.keepItem(class, it, evKept, flags, u.Day)
 			dg.Items = append(dg.Items, id)
 			if current && class == store.Fact {
-				if eid := c.Observe(c.worldEntry(u, k, w, it, evKept, flags, sens), run.ID); eid != "" {
+				we := c.worldEntry(u, k, w, it, evKept, flags, sens)
+				we.OriginVersion = entryOriginVersion(done.Prompt)
+				if eid := c.Observe(we, run.ID); eid != "" {
 					run.Counts["obs:world"]++
 					touched[eid] = true
 				}
@@ -1431,10 +1433,12 @@ func (c *Curator) ingestGraph(b *graph.Builder, w *verify.Window, u *Unit, out s
 		}
 		id, outcome := b.Add(sID, a.P, oID, attrs, a.When, ev, a.Confidence, flags, schema.DailyPrompt)
 		run.Counts["graph_"+outcome]++
-		if done.Prompt == schema.DailyPrompt && outcome != "conflict" {
+		if schema.DailyAtLeast(done.Prompt, 8) && outcome != "conflict" {
 			// ⑤ relations are entries too (the graph keeps the knowledge base's side of them).
 			if src := sourced(ev); len(src) > 0 {
-				if eid := c.Observe(c.relationEntry(u, k, w, a.S, a.P, a.O, sNames[0], oNames[0], pr.Meaning, src), run.ID); eid != "" {
+				re := c.relationEntry(u, k, w, a.S, a.P, a.O, sNames[0], oNames[0], pr.Meaning, src)
+				re.OriginVersion = entryOriginVersion(done.Prompt)
+				if eid := c.Observe(re, run.ID); eid != "" {
 					run.Counts["obs:relation"]++
 				}
 			}
