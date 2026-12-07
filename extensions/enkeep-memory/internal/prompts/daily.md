@@ -37,9 +37,21 @@ interaction or judgement.
 
 ## Input
 
-- day, chat, chat_name, kind (dm | group | mail | assistant | agent | doc | meeting | about | memory | …), source,
-  and optional session_class (direct_human | coding_agent | dispatched_task | meta_dev | scheduled): where the unit
-  comes from and its interaction class. Use them as hints; judge by the content.
+- day, chat, chat_name, kind (dm | group | mail | assistant | agent | doc | meeting | about | memory | …), source
+  (the unit's deterministic source code, S1…S13; on the live lane it is the same value as provenance.system),
+  owner_names and language: the unit's identity and where it comes from. Use them as hints; judge by the content.
+- provenance (optional object, present when the program could determine the unit's birth context; each field is
+  itself optional): `{system, space, workspace, session_class}`. These are deterministic facts about WHERE the words
+  were spoken: `system` is the source code of the system or product (S1 the user's chats with the assistant, S2
+  ask_user interactions, S3 other agent sessions, S4 tool/segment sessions, S5 to-dos, S6 the assistant's hand-written
+  memory file, S7 the user's about-me notes, S8 connected message sources — chats, mail, code, docs, meetings,
+  events, S11 recordings and minutes, S12 structured ledger entries), `space` is the assistant space (empty means the
+  main space), `workspace` is the workspace tag or the project directory name of an agent session, and
+  `session_class` is the interaction class (`direct_human` | `coding_agent` | `dispatched_task` | `meta_dev` |
+  `scheduled`). The program stamps the same values on every evidence row after the answer. Provenance records the
+  occasion the words were said in; it is NOT itself a stated rule scope — do not copy it into `scope` unless the
+  lines tie the rule to that place, and use it only to resolve place-bound references as the `scope` rule below
+  requires.
 - ledger_digest (optional): compact list of active collaboration rules and guardrails (`ID | Kind | Text`). When an
   observation reinforces, reports a violation of, or counters an existing rule, cite its ID in `ledger_ref` and set
   `ledger_rel` (`reinforce` | `violation` | `counter`) instead of creating a duplicate rule.
@@ -263,11 +275,30 @@ what the user did; do not word it as a lasting trait.
   - family / relationships: partner, family, close friends or private personal evaluations ONLY — never public org
     structure or project collaboration roles.
   Label honestly; leave empty when the entry's own payload is general work methodology.
-- scope: global, or the project, runtime (an assistant or agent product), machine or tool it holds for.
-  A rule or a choice that holds only for one person, project, machine or chat hangs on it: give that project,
-  machine or tool in scope, and that person or project by the name known_entities gives in impact.object (a choice
-  about how to deal with one person is moment reply_person or dispatch with that person as the object). Make it global
-  only when the lines show it holds across them.
+- scope: where the rule or choice holds. Write `global` ONLY when the lines explicitly say it holds across systems,
+  spaces, projects or workspaces ("everywhere", "all projects", "all workspaces", "哪儿都这样", "全局适用");
+  otherwise give the project, runtime (an assistant or agent product), machine or tool it holds for, named by the
+  name the lines or known_entities give. A rule or a choice that holds only for one person, project, machine or chat
+  hangs on it: give that project, machine or tool in scope, and that person or project by the name known_entities
+  gives in impact.object (a choice about how to deal with one person is moment reply_person or dispatch with that
+  person as the object).
+  Two discipline rules govern scope and every condition field:
+  1. **Resolve place-bound deictics to names.** Phrases such as "this workspace", "this system", "in this task",
+     "here", "本系统", "这个工作区", "在任务中" and "这里" mean nothing once the unit is read elsewhere. When
+     `provenance` or the lines fix the place the phrase refers to, write the concrete name into `scope` and into the
+     condition text (situation, exception or text as the point requires): use `provenance.workspace` for the
+     workspace/project, `provenance.space` for the space, or the system/product name the lines themselves use. When
+     no name can be fixed from the provenance or the lines, keep the user's original wording verbatim in the
+     condition and append the stable marker `[dangling-place]` right after the unresolved phrase so the program can
+     audit it; never invent a place.
+  2. **No stated scope means no scope.** If the lines do not say where the rule or choice holds, omit `scope`
+     (leave it empty). An empty scope means "the user did not say how far it reaches"; it is not `global`, and the
+     program no longer records an empty scope as global. Do not infer the scope from `provenance` alone — the words
+     were said in that place, but the rule may be meant only there, elsewhere, or everywhere — and do not widen a
+     statement that names a place. A statement that holds from now on ("以后都这样", "always", "from now on",
+     "每次", "别再", "一律") is a claim about TIME: set `durable: true` and/or `horizon: "lasting"`. Long-lasting
+     in time is not the same as wide in place; such a statement still gets an empty `scope` unless the lines also
+     say it applies across places.
 - impact: what the assistant does differently for knowing it.
   - moment: one of every_turn (whenever the assistant speaks), ask_user (when it asks the user something),
     report (when it reports back), dispatch (when it sends work to an agent), task_start (when a kind of task starts),
@@ -355,7 +386,7 @@ pleasantry ("thanks, boss", "master", "sir") is not a relation.
   cause) is left out, not guessed.
 - Read what a line asserts, not what it presupposes or asks: a question, a wish, a complaint or a guess is not a
   statement that something is so ("why is there no model X here?" does not say the speaker uses X; "can this run on
-  the NAS?" does not say it runs there).
+  the server?" does not say it runs there).
 - interaction, judgement, workflow and persona rest on the user's own lines (speaker "我"): at least one quote is the
   user saying something of their own. A bare agreement ("好", "可以", "ok") with what someone else proposed does not
   count: the proposal is theirs. Words that appear only in the AI's text are never the user's.

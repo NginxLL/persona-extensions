@@ -378,20 +378,37 @@ func (c *Curator) state() *store.State {
 	return c.St.S
 }
 
+// unitProvenance is the single deterministic source of a unit's birth context:
+// the same four values the evidence stamping writes onto every entry.Evidence
+// row (system source code, assistant space, workspace/project, session class).
+// digestRequest puts the returned block into schema.DailyInput.Provenance so the
+// model is told exactly what the program later stamps — one caliber for the
+// model input and the evidence provenance (applicability redesign E2).
+func unitProvenance(u *Unit, st *store.State) schema.Provenance {
+	if u == nil {
+		return schema.Provenance{}
+	}
+	return schema.Provenance{
+		System:       unitCode(u),
+		Space:        u.Meta.Space,
+		Workspace:    unitWorkspace(u, st),
+		SessionClass: string(UnitSessionClass(u, st)),
+	}
+}
+
 func (c *Curator) entryEvidence(u *Unit, ev []obsEvidence, reported func(obsEvidence) bool) []entry.Evidence {
 	return c.entryEvidenceWith(u, nil, nil, false, ev, reported)
 }
 
 func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorrection bool, ev []obsEvidence, reported func(obsEvidence) bool) []entry.Evidence {
-	src := unitCode(u)
 	origin := unitOrigin(u.Ref)
 	st := c.state()
-	sessionCls := UnitSessionClass(u, st)
-	workspace := unitWorkspace(u, st)
+	prov := unitProvenance(u, st)
+	sessionCls := entry.SessionClass(prov.SessionClass)
 	out := make([]entry.Evidence, 0, len(ev))
 	for _, e := range ev {
 		x := entry.Evidence{
-			Source:       src,
+			Source:       prov.System,
 			Ref:          u.Ref,
 			Day:          u.Day,
 			N:            e.N,
@@ -400,8 +417,8 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 			Role:         e.Role,
 			Quote:        e.Quote,
 			SessionClass: sessionCls,
-			Workspace:    workspace,
-			Space:        u.Meta.Space,
+			Workspace:    prov.Workspace,
+			Space:        prov.Space,
 		}
 		if reported != nil {
 			x.Reported = reported(e)
@@ -610,10 +627,28 @@ func tagCategories(e *entry.Entry, cats []string) {
 }
 
 // scopesOf turns an observation's scope into entry scopes: global, or a project, runtime or object.
+//
+// Applicability redesign E2 (design §3.3 "at birth"): when the model leaves scope
+// empty, the lines never stated where the entry holds — the value is "not
+// stated", represented by an empty scope list, never a default global. The
+// current exit/selection layers handle an empty scope safely (the legacy roster
+// treats nil and [global] identically; consolidation's overlaps treats an empty
+// side as overlapping; E1/E9 own the new three-value applicability model). The
+// one exception is a Tools observation: its required object names the
+// machine/tool the entry holds for, so that concrete anchor becomes its
+// ScopeObject — a place stated via another field, not a global default. An
+// explicit global token still maps to ScopeGlobal.
 func scopesOf(f entry.Facet, scope, object string, k *known) []entry.Scope {
 	scope = strings.TrimSpace(scope)
-	switch q := norm.Q(scope); {
-	case q == "" || globalScope(scope):
+	q := norm.Q(scope)
+	if q == "" {
+		if f == entry.Tools && strings.TrimSpace(object) != "" {
+			return []entry.Scope{{Kind: entry.ScopeObject, Name: strings.TrimSpace(object)}}
+		}
+		return nil
+	}
+	switch {
+	case globalScope(scope):
 		if f == entry.Tools && strings.TrimSpace(object) != "" {
 			return []entry.Scope{{Kind: entry.ScopeObject, Name: strings.TrimSpace(object)}}
 		}

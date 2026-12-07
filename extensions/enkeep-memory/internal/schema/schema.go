@@ -13,7 +13,11 @@ import (
 // the same chat-day is digested again only when the prompt actually changed (and raw answers stay comparable).
 const (
 	TriagePrompt = "triage/2"
-	DailyPrompt  = "daily/20"
+	// DailyPrompt daily/21 adds the deterministic `provenance` birth-context block to the
+	// input and the applicability discipline (resolve place-bound deictics to names; an
+	// unstated scope stays empty instead of defaulting to global; "from now on" is time,
+	// not place). daily/20 answers stay readable and replayable (DailyAtLeast).
+	DailyPrompt  = "daily/21"
 	WeeklyPrompt = "weekly/2"
 	MemoryPrompt = "memory/2"
 	SynthPrompt  = "synth/1"
@@ -84,6 +88,31 @@ type Predicate struct {
 	Object  []string `json:"object"`
 }
 
+// Provenance is the deterministic birth context of one unit: where the words were
+// spoken. The live daily lane fills it from the exact helpers that later stamp
+// entry.Evidence (curate.unitCode, kbsrc.Meta.Space, curate.unitWorkspace and
+// curate.UnitSessionClass), so the model is told the same values the program
+// puts on the evidence rows — one caliber, never two. Every field is optional;
+// an empty string means that source had no value. The same block is packed onto
+// history archive rows (history.RawEntry.Provenance). Provenance is context for
+// resolving place-bound references; it is NOT itself a stated rule scope.
+type Provenance struct {
+	// System is the source code of the system the unit came from (entry.Src*:
+	// S1 assistant chats, S3 agent sessions, S8 connected message sources,
+	// S11 recordings, …). It equals the DailyInput.Source value on the live lane.
+	System string `json:"system,omitempty"`
+	// Space is the assistant space the unit was said in ("" is the main space),
+	// the same value as entry.Evidence.Space.
+	Space string `json:"space,omitempty"`
+	// Workspace is the workspace tag or the encoded agent session's project
+	// directory basename, the same value as entry.Evidence.Workspace.
+	Workspace string `json:"workspace,omitempty"`
+	// SessionClass is the deterministic interaction class
+	// (direct_human | coding_agent | dispatched_task | meta_dev | scheduled),
+	// the same value as entry.Evidence.SessionClass.
+	SessionClass string `json:"session_class,omitempty"`
+}
+
 // DailyInput is one admitted chat-day (or the window of it the triage admitted).
 type DailyInput struct {
 	Day        string      `json:"day"`
@@ -105,6 +134,11 @@ type DailyInput struct {
 	Source   string `json:"source,omitempty"`
 	Origin   string `json:"origin,omitempty"`
 	UserWord string `json:"user_word,omitempty"`
+	// Provenance (daily/21) carries where the unit was spoken, from the same
+	// deterministic sources as the evidence stamping. A pointer with omitempty so
+	// callers that do not compute it (e.g. the history contract builder) keep the
+	// exact previous request JSON and the block is absent for old inputs.
+	Provenance *Provenance `json:"provenance,omitempty"`
 }
 
 // DailyOutput is the digest: what happened, then the three kinds of items and the graph's raw material.

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
@@ -577,7 +579,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			}
 			if aerr := arch.Append(month, RawEntry{
 				Key: archiveKey, Chat: it.Chat, Day: it.Day, At: nowRFCUnit,
-				Step: "daily", Text: raw,
+				Step: "daily", Text: raw, Provenance: archiveProvenance(ctx, deps, it),
 			}); aerr != nil {
 				oc.Status = "error"
 				oc.Error = "archive raw answer: " + aerr.Error()
@@ -780,6 +782,73 @@ func loadArchivedAnswer(store *Store, month, key string) (string, error) {
 		return "", fmt.Errorf("archived answer key %q not found in %s", key, month)
 	}
 	return found, nil
+}
+
+// archiveProvenance builds the E2 birth-context block packed onto one archived
+// raw answer: the same four dimensions and value vocabulary as the live daily
+// lane's curate.unitProvenance (system source code, assistant space,
+// workspace/project, session class). The history engine is a library over
+// injected ports and stays dependency-free of curate by architecture (the same
+// local-mirror convention project.go uses for slot resolution), so the system
+// code mirrors curate.unitCode's ref-prefix table; space/workspace/
+// session_class are read through the production KB adapter's kbsrc.DecodeMeta —
+// the exact decoder behind the live Unit.Meta — including the persisted
+// workspace:/session_class: tags. With a test KB or missing meta the
+// unavailable values stay empty (every field is optional).
+func archiveProvenance(ctx context.Context, deps ExecDeps, it QueueItem) *schema.Provenance {
+	p := &schema.Provenance{System: archiveSystemCode(it.Chat)}
+	if ad, ok := deps.KB.(*KBSourceAdapter); ok && ad != nil && ad.Src != nil {
+		if detail, err := ad.Src.Get(ctx, "chats", it.Chat); err == nil {
+			m := kbsrc.DecodeMeta(detail)
+			p.Space = m.Space
+			p.Workspace = archiveTagValue(m.Tags, "workspace:")
+			p.SessionClass = archiveTagValue(m.Tags, "session_class:")
+		}
+	}
+	if p.System == "" && p.Space == "" && p.Workspace == "" && p.SessionClass == "" {
+		return nil
+	}
+	return p
+}
+
+// archiveTagValue returns the trimmed value of the first tag carrying prefix.
+func archiveTagValue(tags []string, prefix string) string {
+	for _, t := range tags {
+		if v, ok := strings.CutPrefix(t, prefix); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// archiveSystemCode mirrors curate.unitCode over a queue chat identity. Queue
+// chat ids are bare KB ids; unitRef restores the "<kind>/<id>" reference the
+// live lane derives the source code from. Ordinary connected chats fall through
+// to entry.SrcChat (S8), exactly as in the live lane.
+func archiveSystemCode(chat string) string {
+	ref := unitRef(chat)
+	switch {
+	case strings.HasPrefix(ref, "chats/persona-"):
+		return entry.SrcAssistant
+	case strings.HasPrefix(ref, "agents/"):
+		return entry.SrcAgent
+	case strings.HasPrefix(ref, "segments/"):
+		return entry.SrcTools
+	case strings.HasPrefix(ref, "asks/"):
+		return entry.SrcAsk
+	case strings.HasPrefix(ref, "todos/"):
+		return entry.SrcTodo
+	case strings.HasPrefix(ref, "about/"):
+		return entry.SrcAbout
+	case strings.HasPrefix(ref, "memory/"):
+		return entry.SrcMemory
+	case strings.HasPrefix(ref, "recordings/"):
+		return entry.SrcRecording
+	case strings.HasPrefix(ref, "ledger/"):
+		return entry.SrcLedger
+	default:
+		return entry.SrcChat
+	}
 }
 
 // recordMemPeak atomically raises the shared peak-memory counter to miB.

@@ -618,6 +618,11 @@ func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, ow
 	in := schema.DailyInput{Day: u.Day, Chat: u.Ref, ChatName: u.Meta.Name, Kind: u.Meta.Kind, Owner: owner, Tier: d.Tier,
 		Types: b.Reg.Types, Predicates: b.Reg.List(), Language: lang, Graph: c.Cfg.Graph,
 		Source: unitCode(u), Origin: string(unitOrigin(u.Ref)), UserWord: norm.UserWord(lang)}
+	// E2: tell the model where this unit was spoken, from the SAME deterministic
+	// values entryEvidenceWith stamps on the evidence rows (one caliber). The
+	// block is a pointer so callers without it keep the previous request JSON.
+	prov := unitProvenance(u, c.state())
+	in.Provenance = &prov
 	if in.Kind == "" {
 		in.Kind = strings.TrimSuffix(u.Entity, "s")
 	}

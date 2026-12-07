@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 )
 
 // RawEntry is one historical raw model answer packed into a monthly archive. The Text is
@@ -25,6 +27,11 @@ type RawEntry struct {
 	At   string `json:"at,omitempty"`
 	Step string `json:"step,omitempty"`
 	Text string `json:"text"`
+	// Provenance (E2, daily/21) carries the same birth-context dimensions as the
+	// live extraction input and the evidence stamping: system, space, workspace
+	// and session class. Optional and omitempty: archive rows written before E2
+	// have no block and decode with a nil pointer; replay only needs Key/Chat/Day/Text.
+	Provenance *schema.Provenance `json:"provenance,omitempty"`
 }
 
 // MonthlyRawArchive appends historical raw answers to history/raw/YYYY-MM.jsonl.gz.
