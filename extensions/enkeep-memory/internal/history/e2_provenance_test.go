@@ -167,3 +167,108 @@ func TestE2ArchiveProvenanceFromAdapterMeta(t *testing.T) {
 		t.Fatalf("adapter provenance = %+v, want %+v", p, want)
 	}
 }
+
+// TestE2HistoryInputProvenanceMatchesArchiveRow verifies the supervisor-ruled
+// E2 wiring for the history lane: the model input for a fresh historical unit
+// carries the same provenance block the archive row stores, both from the one
+// shared archiveProvenance source (the same four dimensions the live lane
+// stamps on evidence) — no third caliber.
+func TestE2HistoryInputProvenanceMatchesArchiveRow(t *testing.T) {
+	root := t.TempDir()
+	chatDir := filepath.Join(root, "chats", "eng-e2")
+	if err := os.MkdirAll(filepath.Join(chatDir, "messages"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	meta := `{
+  "id": "eng-e2",
+  "source": "synth-source",
+  "kind": "dm",
+  "name": "Synthetic E2 English DM",
+  "space": "synth-space",
+  "tags": ["workspace:synth-ws", "session_class:direct_human"],
+  "messages": 1,
+  "last_at": "2026-06-01T08:00:00Z"
+}
+`
+	if err := os.WriteFile(filepath.Join(chatDir, "meta.json"), []byte(meta), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fx, err := kbsrc.LoadFixture(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := ExecDeps{KB: NewKBSourceAdapter(fx)}
+	item := QueueItem{Chat: "eng-e2", Day: "2026-06-01"}
+	prov := archiveProvenance(context.Background(), deps, item)
+	wantProv := &schema.Provenance{
+		System:       entry.SrcChat,
+		Space:        "synth-space",
+		Workspace:    "synth-ws",
+		SessionClass: string(entry.SessionDirectHuman),
+	}
+	if !reflect.DeepEqual(prov, wantProv) {
+		t.Fatalf("shared provenance = %+v, want %+v", prov, wantProv)
+	}
+	day := KBDay{Day: "2026-06-01", Messages: []KBMessage{
+		N: 1, Text: "09:00 Alice: Synthetic line about the rollback rule",
+	}}
+	in := BuildDailyInput(item, day, "dm", "en", prov)
+	if in.Provenance != prov {
+		t.Fatal("BuildDailyInput must attach the exact shared provenance pointer")
+	}
+	// The archive write point stores the identical value.
+	row := RawEntry{Key: "archive-key", Chat: item.Chat, Day: item.Day, Step: "daily",
+		Text: `{"observations":[]}`, Provenance: prov}
+	if !reflect.DeepEqual(in.Provenance, row.Provenance) {
+		t.Fatalf("input provenance %+v != archive row provenance %+v", in.Provenance, row.Provenance)
+	}
+	req, err := RenderContractRequest(item, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Provenance *schema.Provenance `json:"provenance"`
+	}
+	if err := json.Unmarshal([]byte(req.UserJSON), &wire); err != nil {
+		t.Fatalf("decode request user JSON: %v", err)
+	}
+	if !reflect.DeepEqual(wire.Provenance, wantProv) {
+		t.Fatalf("request provenance = %+v, want %+v", wire.Provenance, wantProv)
+	}
+	for _, frag := range []string{`"provenance":{`, `"system":"S8"`, `"space":"synth-space"`,
+		`"workspace":"synth-ws"`, `"session_class":"direct_human"`} {
+		if !strings.Contains(req.UserJSON, frag) {
+			t.Errorf("history request JSON missing %s: %s", frag, req.UserJSON)
+		}
+	}
+}
+
+// TestE2HistoryBuildDailyInputLegacyJSONWithoutProvenance pins the byte-identical
+// legacy request shape when no provenance block is supplied (an old archive row
+// or a source with no derivable block): the optional field is omitted and the
+// JSON is exactly the pre-E2 BuildDailyInput output for the deterministic fixture.
+func TestE2HistoryBuildDailyInputLegacyJSONWithoutProvenance(t *testing.T) {
+	item := QueueItem{Chat: "synth-chat-001", Day: "2026-06-01"}
+	day := KBDay{Day: "2026-06-01", Messages: []KBMessage{
+		N: 1, Text: "09:00 Alice: Synthetic line",
+	}}
+	in := BuildDailyInput(item, day, "dm", "en", nil)
+	if in.Provenance != nil {
+		t.Fatalf("nil provenance must stay unset, got %+v", in.Provenance)
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decoded["provenance"]; ok {
+		t.Fatalf("legacy history input must omit provenance: %s", raw)
+	}
+	want := `{"day":"2026-06-01","chat":"synth-chat-001","chat_name":"synth-chat-001","kind":"dm","owner_names":null,"lines":[{"n":1,"time":"09:00","speaker":"Alice","text":"Synthetic line"}],"known_entities":null,"node_types":null,"predicates":null,"language":"en","graph":false,"user_word":"the user"}`
+	if string(raw) != want {
+		t.Fatalf("legacy BuildDailyInput JSON changed:\n got %s\nwant %s", raw, want)
+	}
+}

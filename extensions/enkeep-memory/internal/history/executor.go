@@ -548,7 +548,10 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 				oc.Error = derr.Error()
 				return oc
 			}
-			in := BuildDailyInput(it, day, "", cfg.Language)
+			// One shared provenance value feeds BOTH the model input and the
+			// archive row below (same source as the live evidence stamping).
+			prov := archiveProvenance(ctx, deps, it)
+			in := BuildDailyInput(it, day, "", cfg.Language, prov)
 			req, rerr := RenderContractRequest(it, in)
 			if rerr != nil {
 				oc.Status = "error"
@@ -579,7 +582,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			}
 			if aerr := arch.Append(month, RawEntry{
 				Key: archiveKey, Chat: it.Chat, Day: it.Day, At: nowRFCUnit,
-				Step: "daily", Text: raw, Provenance: archiveProvenance(ctx, deps, it),
+				Step: "daily", Text: raw, Provenance: prov,
 			}); aerr != nil {
 				oc.Status = "error"
 				oc.Error = "archive raw answer: " + aerr.Error()
