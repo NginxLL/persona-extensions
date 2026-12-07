@@ -210,7 +210,7 @@ func TestE2HistoryInputProvenanceMatchesArchiveRow(t *testing.T) {
 		t.Fatalf("shared provenance = %+v, want %+v", prov, wantProv)
 	}
 	day := KBDay{Day: "2026-06-01", Messages: []KBMessage{
-		N: 1, Text: "09:00 Alice: Synthetic line about the rollback rule",
+		{N: 1, Text: "09:00 Alice: Synthetic line about the rollback rule"},
 	}}
 	in := BuildDailyInput(item, day, "dm", "en", prov)
 	if in.Provenance != prov {
@@ -250,7 +250,7 @@ func TestE2HistoryInputProvenanceMatchesArchiveRow(t *testing.T) {
 func TestE2HistoryBuildDailyInputLegacyJSONWithoutProvenance(t *testing.T) {
 	item := QueueItem{Chat: "synth-chat-001", Day: "2026-06-01"}
 	day := KBDay{Day: "2026-06-01", Messages: []KBMessage{
-		N: 1, Text: "09:00 Alice: Synthetic line",
+		{N: 1, Text: "09:00 Alice: Synthetic line"},
 	}}
 	in := BuildDailyInput(item, day, "dm", "en", nil)
 	if in.Provenance != nil {
