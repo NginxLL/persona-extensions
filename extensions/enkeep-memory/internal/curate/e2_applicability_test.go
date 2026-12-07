@@ -59,7 +59,7 @@ func e2ProvenanceUnit() (*Unit, triage.Decision) {
 
 // TestE2ScopesOfUnstatedIsEmpty pins the E2 birth-default change.
 func TestE2ScopesOfUnstatedIsEmpty(t *testing.T) {
-	known := &known{byName: map[string][]string{"synth-project-alpha": []string{"projects/synth-proj-a"}}}
+	knownTable := &known{byName: map[string][]string{"synth-project-alpha": []string{"projects/synth-proj-a"}}}
 	cases := []struct {
 		name   string
 		f      entry.Facet
@@ -82,18 +82,16 @@ func TestE2ScopesOfUnstatedIsEmpty(t *testing.T) {
 			[]entry.Scope{{Kind: entry.ScopeGlobal}}},
 		{"runtime name maps to runtime", entry.Interaction, "dsh", "", &known{},
 			[]entry.Scope{{Kind: entry.ScopeRuntime, Name: "dsh"}}},
-		{"known project name maps to project", entry.Interaction, "synth-project-alpha", "", known,
+		{"known project name maps to project", entry.Interaction, "synth-project-alpha", "", knownTable,
 			[]entry.Scope{{Kind: entry.ScopeProject, Name: "synth-project-alpha"}}},
 		{"unknown named scope defaults to project", entry.Interaction, "synth-new-project", "", nil,
 			[]entry.Scope{{Kind: entry.ScopeProject, Name: "synth-new-project"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			if got := scopesOf(tc.f, tc.scope, tc.object, tc.k); !reflect.DeepEqual(got, tc.want) {
-				// nil and an empty non-nil slice are the same "no scope" value here.
-				if len(got) == 0 && len(tc.want) == 0 {
-					continue
-				}
+			got := scopesOf(tc.f, tc.scope, tc.object, tc.k)
+			// nil and an empty non-nil slice are the same "no scope" value here.
+			if !reflect.DeepEqual(got, tc.want) && !(len(got) == 0 && len(tc.want) == 0) {
 				t.Fatalf("scopesOf(%s,%q,%q) = %#v, want %#v", tc.f, tc.scope, tc.object, got, tc.want)
 			}
 		})
@@ -119,7 +117,7 @@ func TestE2UnitProvenanceMatchesEvidenceStamping(t *testing.T) {
 
 	ev := []obsEvidence{{
 		Evidence: store.Evidence{
-			N: 1, Speaker: "我", Who: entry.WhoSelf, Quote: "synthetic line about the rollback rule",
+			N: 1, Speaker: "我", Quote: "synthetic line about the rollback rule",
 		},
 		who: entry.WhoSelf,
 	}}
@@ -127,8 +125,8 @@ func TestE2UnitProvenanceMatchesEvidenceStamping(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("evidence rows = %d, want 1", len(got))
 	}
-	x := got[0].Evidence
-	if x.Source != prov.System || x.Space != prov.Workspace != prov.Workspace ||
+	x := got[0]
+	if x.Source != prov.System || x.Space != prov.Space || x.Workspace != prov.Workspace ||
 		string(x.SessionClass) != prov.SessionClass {
 		t.Fatalf("evidence provenance %q/%q/%q/%q does not match input provenance %+v",
 			x.Source, x.Space, x.Workspace, x.SessionClass, prov)
@@ -260,7 +258,7 @@ func TestE2CheckObservationEmptyScopeKeepsNoScope(t *testing.T) {
 		}
 		return o
 	}
-	r := c.checkObservation(w, u, nil, triage.TierOwn, base(nil))
+	r := c.checkObservation(w, u, nil, triage.TierOwn, base(""))
 	if r.rej != "" {
 		t.Fatalf("scope-less observation rejected: %s %s", r.rej, r.note)
 	}
@@ -276,8 +274,8 @@ func TestE2CheckObservationEmptyScopeKeepsNoScope(t *testing.T) {
 		t.Fatalf("global-scope observation rejected: %s %s", rg.rej, rg.note)
 	}
 	want := []entry.Scope{{Kind: entry.ScopeGlobal}}
-	if !reflect.DeepEqual(rg.Scopes, want) {
-		t.Fatalf("explicit global scopes = %+v, want %+v", rg.Scopes, want)
+	if !reflect.DeepEqual(rg.e.Scopes, want) {
+		t.Fatalf("explicit global scopes = %+v, want %+v", rg.e.Scopes, want)
 	}
 }
 
