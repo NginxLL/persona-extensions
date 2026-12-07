@@ -20,6 +20,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/prompts"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
@@ -327,5 +328,35 @@ func TestE2ReplayPromptVersionMarkerAndOrigin(t *testing.T) {
 	curJSON, _ := json.Marshal(cur)
 	if !bytes.Contains(curJSON, []byte(`"scope_defaulted":true`)) {
 		t.Fatalf("daily/21 entry JSON must carry the marker: %s", curJSON)
+	}
+}
+
+// TestE2RosterMarkerInvisibleToWire proves the RE2-1 transition marker does
+// not change any byte of the Hub roster: rendering the expanded baseline
+// state with every global-scope party marked defaulted yields the identical
+// wire Result as the same state without markers (the marker is internal state
+// and is not mapped into the memsrc wire DTO).
+func TestE2RosterMarkerInvisibleToWire(t *testing.T) {
+	memsrc.ClearPagePoolCache()
+	stPlain := e2BaselineRosterState()
+	resPlain, _, err := memsrc.HubPageWith(stPlain, nil, e2BaselineExtras(), e2BaselineParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	memsrc.ClearPagePoolCache()
+	stMarked := e2BaselineRosterState()
+	for _, e := range stMarked.Entries {
+		if hasGlobalScope(e.Scopes) {
+			e.ScopeDefaulted = true
+		}
+	}
+	resMarked, _, err := memsrc.HubPageWith(stMarked, nil, e2BaselineExtras(), e2BaselineParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainJSON, _ := json.Marshal(resPlain)
+	markedJSON, _ := json.Marshal(resMarked)
+	if !bytes.Equal(plainJSON, markedJSON) {
+		t.Fatalf("ScopeDefaulted changed roster bytes:\nplain=%s\nmarked=%s", plainJSON, markedJSON)
 	}
 }
