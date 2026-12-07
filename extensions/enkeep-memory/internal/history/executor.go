@@ -821,12 +821,35 @@ func archiveTagValue(tags []string, prefix string) string {
 	return ""
 }
 
-// archiveSystemCode mirrors curate.unitCode over a queue chat identity. Queue
-// chat ids are bare KB ids; unitRef restores the "<kind>/<id>" reference the
-// live lane derives the source code from. Ordinary connected chats fall through
-// to entry.SrcChat (S8), exactly as in the live lane.
+// archiveSystemCodeKindPrefixes are the curate unit reference kind prefixes
+// curate.unitCode switches on. The history package mirrors that table locally
+// because it stays dependency-free of curate by architecture.
+var archiveSystemCodeKindPrefixes = []string{
+	"chats/", "agents/", "segments/", "asks/", "todos/", "about/",
+	"memory/", "recordings/", "ledger/",
+}
+
+// archiveSystemCode mirrors curate.unitCode over a queue chat identity.
+// Production queue chat ids are bare KB chat ids (the "chats" kind); inputs
+// that already carry a kind prefix are used as-is. The reference is normalized
+// to the curate-style "<kind>/<id>" form the source-code switch expects.
+// Ordinary connected chats fall through to entry.SrcChat (S8), exactly as in
+// the live lane.
 func archiveSystemCode(chat string) string {
-	ref := unitRef(chat)
+	// Production queue ids are bare KB chat ids (the "chats" kind); some call
+	// paths and the mirror tests pass an already kind-prefixed reference.
+	// Normalize to the curate-style "<kind>/<id>" reference without double-prefixing.
+	ref := strings.TrimSpace(chat)
+	knownPrefix := false
+	for _, prefix := range archiveSystemCodeKindPrefixes {
+		if strings.HasPrefix(ref, prefix) {
+			knownPrefix = true
+			break
+		}
+	}
+	if ref == "" || !knownPrefix {
+		ref = "chats/" + ref
+	}
 	switch {
 	case strings.HasPrefix(ref, "chats/persona-"):
 		return entry.SrcAssistant

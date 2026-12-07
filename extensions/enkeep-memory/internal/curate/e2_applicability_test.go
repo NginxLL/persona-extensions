@@ -48,7 +48,7 @@ func e2ProvenanceUnit() (*Unit, triage.Decision) {
 		Ref:    "chats/synth-e2-chat",
 		Entity: "chats",
 		Day:    "2026-12-06",
-		Meta:   kbsrc.Meta{ID: "synth-e2-chat", Kind: "dm", Name: "Synth E2 DM", Space: "synth-space",
+		Meta: kbsrc.Meta{ID: "synth-e2-chat", Kind: "dm", Name: "Synth E2 DM", Space: "synth-space",
 			Tags: []string{"workspace:synth-ws", "session_class:direct_human"}, People: []string{"synth-member"}},
 		Lines: []norm.Line{e2Line(1, "synthetic line about the rollback rule")},
 		Who:   map[int]string{1: entry.WhoSelf},
@@ -230,17 +230,17 @@ func wantProvenanceBlock() schema.Provenance {
 func TestE2CheckObservationEmptyScopeKeepsNoScope(t *testing.T) {
 	c := &Curator{Cfg: Config{Language: "en"}}
 	u := &Unit{
-		Ref:    "chats/synth-e2-dm",
+		Ref:    "chats/persona-synth-e2",
 		Entity: "chats",
 		Day:    "2026-12-06",
-		Meta:   kbsrc.Meta{Kind: "dm", Name: "Synth E2 DM", Space: "synth-space", Tags: []string{"workspace:synth-ws"}},
+		Meta:   kbsrc.Meta{Kind: "assistant", Name: "Synth E2 Assistant Chat", Space: "synth-space", Tags: []string{"workspace:synth-ws"}},
 		Lines:  []norm.Line{e2Line(1, "Before merging, show me the rollback plan first.")},
 		Who:    map[int]string{1: entry.WhoSelf},
 	}
 	w := &verify.Window{
 		Chat:  u.Ref,
 		Day:   u.Day,
-		Kind:  "dm",
+		Kind:  "assistant",
 		All:   map[int]norm.Line{1: u.Lines[0]},
 		Shown: map[int]bool{1: true},
 	}
@@ -330,7 +330,7 @@ func e2RosterState(t *testing.T, scoped bool) *store.State {
 	}
 	return &store.State{
 		Entries:  es,
-		Contacts: map[string>*entry.Contact{"person:pa": {Person: "person:pa", Name: "Alex Park"}},
+		Contacts: map[string]*entry.Contact{"person:pa": {Person: "person:pa", Name: "Alex Park"}},
 	}
 }
 
